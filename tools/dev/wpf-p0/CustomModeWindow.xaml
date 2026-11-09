@@ -169,18 +169,25 @@
                             <Slider x:Name="Pl4Slider" Grid.Column="1" Style="{StaticResource RoundSlider}" Minimum="5" Maximum="250" Value="100" ValueChanged="Pl4_Changed" />
                             <TextBox x:Name="Pl4Text" Grid.Column="2" Text="100" TextAlignment="Right" VerticalAlignment="Center"  Background="Transparent" BorderThickness="0" Padding="0" Foreground="{DynamicResource TextBrush}" />
                         </Grid>
-                        <Grid x:Name="Pl4UnitRow" Margin="0,8,0,0" Visibility="Collapsed">
+                        <Grid x:Name="Pl4UnitRow" Margin="0,8,0,0" Visibility="Visible">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="PL4 双倍判据（实验）" VerticalAlignment="Center" />
-                            <CheckBox x:Name="Pl4UnitSwitch" Grid.Column="1" Style="{DynamicResource HeaderSwitch}" VerticalAlignment="Center" Margin="0,0,10,0"
-                                      Checked="Pl4UnitSwitch_Changed" Unchecked="Pl4UnitSwitch_Changed">
-                                <CheckBox.ToolTip>
-                                    <TextBlock MaxWidth="320" TextWrapping="Wrap"
-                                               Text="开：PL4 = 双倍 EC 值（2W/LSB）&#10;关：PL4 = 单倍 EC 值（1W/LSB）&#10;默认按 EC 0x0727 bit7 的实际值显示；切换后立即回读 PL4。" />
-                                </CheckBox.ToolTip>
-                            </CheckBox>
-                            <TextBlock x:Name="Pl4UnitStatus" Grid.Column="2" VerticalAlignment="Center" FontSize="11"
-                                       Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="修改PL4上限（实验）" VerticalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <CheckBox x:Name="Pl4EditSwitch" Style="{DynamicResource HeaderSwitch}" Checked="Pl4EditSwitch_Changed" Unchecked="Pl4EditSwitch_Changed" />
+                                <StackPanel x:Name="Pl4UnitControls" Orientation="Horizontal" Margin="10,0,0,0" Visibility="Collapsed">
+                                    <Button x:Name="Pl4UnitDefaultButton" Content="默认" Style="{DynamicResource FlatButton}" Padding="10,3" Margin="0,0,10,0" Click="Pl4UnitDefault_Click" />
+                                    <TextBlock Text="EC双倍判据" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <CheckBox x:Name="Pl4UnitSwitch" Style="{DynamicResource HeaderSwitch}" VerticalAlignment="Center" Margin="0,0,10,0"
+                                              Checked="Pl4UnitSwitch_Changed" Unchecked="Pl4UnitSwitch_Changed">
+                                        <CheckBox.ToolTip>
+                                            <TextBlock MaxWidth="320" TextWrapping="Wrap"
+                                                       Text="开：PL4 = 双倍 EC 值（2W/LSB）&#10;关：PL4 = 单倍 EC 值（1W/LSB）&#10;按机型实际 EC 值显示；默认按钮恢复本机首次读取值。" />
+                                        </CheckBox.ToolTip>
+                                    </CheckBox>
+                                    <TextBlock x:Name="Pl4UnitStatus" VerticalAlignment="Center" FontSize="11"
+                                               Foreground="{DynamicResource MutedBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </StackPanel>
                         </Grid>
                         <Grid x:Name="StapmTimeRow" Margin="0,4,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="56" /></Grid.ColumnDefinitions>
