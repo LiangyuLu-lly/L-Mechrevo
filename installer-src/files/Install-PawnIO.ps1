@@ -8,7 +8,7 @@
 #   已按要求重新核对：namazso/PawnIO.Setup 最新发布仍为 2.2.0（GitHub API，2026-03-15 发布），
 #   其资产 sha256 摘要 = 本脚本 $expectedHash，两者一致 —— 固定值未过期。
 #
-# 恢复来源：_upstream\0.290.6\extract\{app}\Install-PawnIO.ps1（我们自己的上一个发布版本），
+# 恢复来源：local-only\_upstream\0.290.6\extract\{app}\Install-PawnIO.ps1（我们自己的上一个发布版本），
 #   原文 2339 B，仅在此处追加本注释块，其余内容逐字节保留。
 #   installer-src\install_script.iss 现在会把它发到 {app}\，因为
 #   source\MechrevoLite\CpuTuningForm.cs 仍以 {app}\Install-PawnIO.ps1 启动它。

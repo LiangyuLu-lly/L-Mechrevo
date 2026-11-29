@@ -192,3 +192,8 @@ installer-src/files/修改日志.txt.bak*
 # 机型/硬件观测笔记属于本地记录，不入库
 docs/notes/
 docs/screenshots/
+
+# 本地存档统一目录（记录/取证/临时，一律不推 GitHub）
+local-only/
+# 仓库约定文件只在本机，不进 GitHub
+AGENTS.md
