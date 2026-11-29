@@ -30,9 +30,6 @@ L-Mechrevo 是一个适配机械革命等多机型的开源控制台。集成多
 
 <img src="docs/images/settings-appearance.png" width="380" alt="外观与设置">
 
-<img src="docs/images/mini-background.png" width="460" alt="自定义背景示例">
-
-<img src="docs/images/wide-background-20261028.png" width="760" alt="宽屏自定义壁纸示例">
 
 ## 源码
 
