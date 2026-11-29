@@ -269,6 +269,7 @@ This project builds on these projects and community references:
 - **[BetterRGB](https://github.com/ZavierChen/BetterRGB-ITE8291-Adaptive)**: keyboard HID protocol reference.
 - **[IYATT-yx/NullSignal](https://github.com/IYATT-yx/NullSignal)**: virtual-display screen-off approach.
 - **[JiaolongControl](https://github.com/GaoXanSheng/JiaolongControl)**: Baolongda interface facts (MIT).
+- **[open-revo](https://github.com/faintonce/open-revo)**: machine-model identification, backend matching and control-center architecture reference (GPL-3.0).
 
 The exact versions, license texts and the distinction between derived code and protocol references are documented in `THIRD_PARTY_NOTICES.txt` and `LICENSES\` in the release package.
 

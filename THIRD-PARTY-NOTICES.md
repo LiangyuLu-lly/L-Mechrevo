@@ -97,6 +97,7 @@ has source in this repo; they are credited as protocol references only.
 | Zcodeoooo/JiaoLong16Pro-Battery-threshold | https://github.com/Zcodeoooo/JiaoLong16Pro-Battery-threshold | No LICENSE file in the repo | 2026-10-18 charge threshold: EC register semantics (`0x83A1`/`0x83A2`/`0x83C0`, mailbox `0x8150`-`0x8154`) and enable/disable sequence. **Protocol facts only, no code copied.** |
 | GaoXanSheng/JiaolongControl (`windows/X86-64`) | https://github.com/GaoXanSheng/JiaolongControl | **MIT** - Copyright (C) 2025 GaoXanSheng (full text in `LICENSES\MIT-JiaolongControl.txt`) | 2026-10 authoritative source for the Baolongda protocol facts (WMI `MiInterface` call shape, function numbers 8-23, EC channel). Internal notes quote code fragments; **the MIT notice ships with the package**. Product code contains no copied implementation. |
 | KanzakiK/DOUZHANZHE-Control | https://github.com/KanzakiK/DOUZHANZHE-Control | GPL-3.0 (as shown on GitHub; no licence file obtained locally) | 2026-10 engineering practice and NVAPI/EC fact cross-check. **Facts/approach only, no code copied.** |
+| faintonce/open-revo | https://github.com/faintonce/open-revo | GPL-3.0 | Declarative driver, NUC/UMI EC and PL4 guardrails, UEFI NVRAM GPU-mode reference. Criteria and hardware facts only - no source copy in this repo. |
 
 ---
 
