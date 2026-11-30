@@ -16,7 +16,7 @@ namespace MechrevoLite.Hardware;
 ///
 /// <para><b>为什么是 PawnIO</b>：用户态无权执行端口 I/O 指令，必须由内核组件代劳。
 /// <c>WinRing0</c>（签名 2007–2014 已过期 + 在微软易受攻击驱动列表里 + 要求用户关内存完整性）
-/// 与 <c>inpoutx64</c>（许可只自由用于个人/非商业）都<b>不可随包分发</b>；
+/// <b>不可随包分发</b>；
 /// PawnIO 的 <c>LpcACPIEC</c> 模块是 LGPL-2.1-or-later，<b>可分发</b>，
 /// 且该模块本身<b>只放行端口 0x62/0x66</b>（超出即 STATUS_ACCESS_DENIED）。</para>
 ///
@@ -76,7 +76,6 @@ internal static class EcPortIo
 
 	private static bool _loadAttempted;
 
-	private static bool _inpoutFallback;
 
 	private static string _loadFailure = "";
 
@@ -773,8 +772,7 @@ internal static class EcPortIo
 		bool writeOk = TryWriteByte(address, value);
 		if (!writeOk)
 		{
-			// PawnIO/ACPI 互斥体不可用时，直接走 inpoutx64 端口写。
-			return TryWriteByteInpOutAcpi(address, value, out readBack);
+			return false;
 		}
 		bool readOk = TryReadByteStable(address, out readBack, out _);
 		return readOk && readBack == value;
@@ -794,116 +792,7 @@ internal static class EcPortIo
 			TryReadByteStable(BatteryTriggerRegister, out readBack, out _);
 			return true;
 		}
-		return TryWriteByteInpOutAcpi(BatteryTriggerRegister, 0x10, out readBack, verifyReadback: false);
-	}
-
-	/// <summary>ACPI EC 写：PawnIO/互斥体不可用时，直接用 inpoutx64 写 0x62/0x66。</summary>
-	internal static bool TryWriteByteInpOutAcpi(int address, byte value, out int readBack, bool verifyReadback = true)
-	{
-		readBack = -1;
-		if (_poisoned)
-		{
-			return false;
-		}
-		if (!I2ecInpOut.CanUsePortIo(out string detail))
-		{
-			Logger.WriteLineIfChanged("ec-inpout-unavailable", "[ec-inpout] 不可用：" + detail);
-			return false;
-		}
-		if (!WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x66, 0x93)
-			|| !WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x62, (byte)((address >> 8) & 0xFF))
-			|| !WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x62, (byte)(address & 0xFF))
-			|| !WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x62, value))
-		{
-			Logger.WriteLineIfChanged("ec-inpout-writefail", "[ec-inpout] 写 0x" + address.ToString("X4") + "=0x" + value.ToString("X2") + " 失败");
-			return false;
-		}
-		if (!verifyReadback)
-		{
-			return true;
-		}
-		if (!TryReadByteInpOutAcpi(address, out readBack))
-		{
-			return false;
-		}
-		bool ok = readBack == value;
-		Logger.WriteLine("[ec-inpout] 写 0x" + address.ToString("X4") + "=0x" + value.ToString("X2")
-			+ " 回读=0x" + readBack.ToString("X2") + " ⇒ " + ok);
-		return ok;
-	}
-
-	/// <summary>ACPI EC 读：inpoutx64 直写 0x66/0x62（0x92 命令）。</summary>
-	internal static bool TryReadByteInpOutAcpi(int address, out int value)
-	{
-		value = -1;
-		if (!I2ecInpOut.CanUsePortIo(out _))
-		{
-			return false;
-		}
-		if (!WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x66, 0x92)
-			|| !WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x62, (byte)((address >> 8) & 0xFF))
-			|| !WaitIbfClearInpOut() || !I2ecInpOut.TryWritePort(0x62, (byte)(address & 0xFF)))
-		{
-			return false;
-		}
-		if (!WaitObfSetInpOut() || !I2ecInpOut.TryReadPort(0x62, out byte data))
-		{
-			return false;
-		}
-		value = data;
-		return true;
-	}
-
-	/// <summary>ACPI 解锁 0x1060 bit7；ACPI 正常路径失败后走 inpoutx64。</summary>
-	internal static bool TryUnlockEcRamInpOut(out int after)
-	{
-		after = -1;
-		int before = 0;
-		// 读不到就别写：按 0 写会把解锁寄存器改成"未知原值 | bit7"，风险不可控。
-		if (!TryReadByteInpOutAcpi(AcpiEcUnlockAddress, out before))
-		{
-			return false;
-		}
-		if ((before & AcpiUnlockBit) != 0)
-		{
-			after = before;
-			return true;
-		}
-		return TryWriteByteInpOutAcpi(AcpiEcUnlockAddress, (byte)(before | AcpiUnlockBit), out after);
-	}
-
-	private static bool WaitIbfClearInpOut(int timeoutMs = TimeoutMs)
-	{
-		long deadline = Environment.TickCount64 + timeoutMs;
-		while (true)
-		{
-			if (I2ecInpOut.TryReadPort(0x66, out byte status) && (status & StatusIbf) == 0)
-			{
-				return true;
-			}
-			if (Environment.TickCount64 >= deadline)
-			{
-				return false;
-			}
-			Thread.Sleep(1);
-		}
-	}
-
-	private static bool WaitObfSetInpOut(int timeoutMs = TimeoutMs)
-	{
-		long deadline = Environment.TickCount64 + timeoutMs;
-		while (true)
-		{
-			if (I2ecInpOut.TryReadPort(0x66, out byte status) && (status & StatusObf) != 0)
-			{
-				return true;
-			}
-			if (Environment.TickCount64 >= deadline)
-			{
-				return false;
-			}
-			Thread.Sleep(1);
-		}
+		return false;
 	}
 
 	/// <summary>
@@ -1240,12 +1129,7 @@ internal static class EcPortIo
 				value = (byte)(output[0] & 0xFF);
 				return true;
 			}
-			if (I2ecInpOut.TryReadPort((short)port, out value))
-			{
-				_ioCount++;
-				return true;
-			}
-			ReportSoftFailure(kind, "端口读 0x" + port.ToString("X2") + " 失败（PawnIO/inpoutx64 都不可用）");
+			ReportSoftFailure(kind, "端口读 0x" + port.ToString("X2") + " 失败（PawnIO 不可用）");
 			return false;
 		}
 		catch (Exception ex)
@@ -1280,12 +1164,7 @@ internal static class EcPortIo
 				_ioCount++;
 				return true;
 			}
-			if (I2ecInpOut.TryWritePort((short)port, value))
-			{
-				_ioCount++;
-				return true;
-			}
-			ReportSoftFailure(kind, "端口写 0x" + port.ToString("X2") + " 失败（PawnIO/inpoutx64 都不可用）");
+			ReportSoftFailure(kind, "端口写 0x" + port.ToString("X2") + " 失败（PawnIO 不可用）");
 			return false;
 		}
 		catch (Exception ex)
@@ -1302,18 +1181,6 @@ internal static class EcPortIo
 
 	// ── 模块惰性装载 ──
 
-	private static bool TryUseInpoutFallback(string reason)
-	{
-		if (!I2ecInpOut.CanUsePortIo(out string detail))
-		{
-			return false;
-		}
-		_inpoutFallback = true;
-		_loadFailure = "PawnIO 不可用（" + reason + "）⇒ 已回退 inpoutx64 端口 I/O";
-		Logger.WriteError("[ec] " + _loadFailure + " · " + detail);
-		return true;
-	}
-
 	private static bool EnsureModule()
 	{
 		if (_pawn != null && _pawn.IsModuleLoaded)
@@ -1322,7 +1189,7 @@ internal static class EcPortIo
 		}
 		if (_loadAttempted)
 		{
-			return _inpoutFallback;
+			return false;
 		}
 		_loadAttempted = true;
 		PawnIOWrapper pawn = null;
@@ -1339,10 +1206,6 @@ internal static class EcPortIo
 					_ => "PawnIO 连接失败：" + connect,
 				};
 				pawn.Dispose();
-				if (TryUseInpoutFallback(_loadFailure))
-				{
-					return true;
-				}
 				return false;
 			}
 			byte[] moduleData = LoadModuleResource();
@@ -1350,20 +1213,12 @@ internal static class EcPortIo
 			{
 				_loadFailure = "内嵌资源 " + ModuleResourceName + " 缺失或为空";
 				pawn.Dispose();
-				if (TryUseInpoutFallback(_loadFailure))
-				{
-					return true;
-				}
 				return false;
 			}
 			if (!pawn.LoadModule(moduleData))
 			{
 				_loadFailure = "模块装载被拒（LoadModule 返回 false）";
 				pawn.Dispose();
-				if (TryUseInpoutFallback(_loadFailure))
-				{
-					return true;
-				}
 				return false;
 			}
 			_pawn = pawn;
@@ -1373,10 +1228,6 @@ internal static class EcPortIo
 		{
 			_loadFailure = "装载抛异常：" + ex.GetType().Name + "：" + ex.Message;
 			pawn?.Dispose();
-			if (TryUseInpoutFallback(_loadFailure))
-			{
-				return true;
-			}
 			return false;
 		}
 	}

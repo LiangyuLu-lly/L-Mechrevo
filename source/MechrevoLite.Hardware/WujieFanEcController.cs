@@ -8,7 +8,7 @@ namespace MechrevoLite.Hardware;
 /// <summary>
 /// 2026-10-22（无界风扇曲线）：无界（WUJIE14XA）EC 风扇曲线控制器。
 ///
-/// <para>通道：ACPIDriver（\\.\ACPIDriver IOCTL）优先，没有驱动时退 I2EC（inpoutx64）。温度 0x043E，
+/// <para>通道：ACPIDriver（\\.\ACPIDriver IOCTL）。温度 0x043E，
 /// 转速 0x0464/0x046C（大端）。</para>
 ///
 /// <para>只走 **table 后端**：温度轴 0x0F00/0x0F10/0x0F30/0x0F40，占空比表 0x0F20（主扇 16 槽）/
@@ -204,11 +204,10 @@ internal sealed class WujieFanEcController : IDisposable
 			return true;
 		}
 		// 签名等真正接管成功后再记：中途失败时旧会话可能还在跑，提前记会让下次同参数误判「已在复用」。
-		// 通道：ACPIDriver 优先，inpout 兜底；两者都不在时才尝试装一次 inpout。
-		if (!AcpiDriverEc.IsAvailable() && !I2ecInpOut.IsAvailable)
+		// 通道：走 ACPIDriver；不在时尝试自愈安装一次。
+		if (!AcpiDriverEc.IsAvailable())
 		{
-			string installDetail = InpOutDriverInstaller.TryEnsureInstalled(out string installResult) ? "已安装" : installResult;
-			Logger.WriteLine("[fan] 无界 EC 曲线：驱动自动安装结果=" + installDetail);
+			AcpiDriverInstaller.EnsureInstalled(force: false, out _);
 		}
 		int temp = -1;
 		if (!EcIo.TrySelect(out string transportDetail))
@@ -236,12 +235,19 @@ Logger.WriteLine("[fan] 无界 EC 通道：" + EcIo.Detail + " · 当前 " + tem
 			detail = backendDetail;
 			return false;
 		}
+		// 温度轴可能短于表槽数（内置默认轴只有 14 个有效点，界面存盘也可能带 255 尾巴）：
+		// 按最后一个有效点补齐到表长，否则整条曲线会被判「主扇曲线不完整」而一次都不下发。
+		if (!PadCurve(cpuTemps, cpuDuties, out byte[] paddedCpuTemps, out int[] paddedCpuDuties))
+		{
+			detail = "CPU 曲线有效点太少（少于 " + MinimumCurvePoints + " 点）";
+			return false;
+		}
 		StopActive("被新的曲线控制器替换");
 		lock (_gate)
 		{
 			_independent = independent;
-			_cpuTemps = (byte[])cpuTemps.Clone();
-			_cpuDuties = (int[])cpuDuties.Clone();
+			_cpuTemps = paddedCpuTemps;
+			_cpuDuties = paddedCpuDuties;
 			_validCpu = CountValidPoints(_cpuTemps, _cpuDuties);
 			if (independent)
 			{
@@ -335,11 +341,11 @@ Logger.WriteLine("[fan] 无界 EC 通道：" + EcIo.Detail + " · 当前 " + tem
 				}
 				return;
 			}
-			if (!AcpiDriverEc.IsAvailable() && !I2ecInpOut.IsAvailable)
+			if (!AcpiDriverEc.IsAvailable())
 			{
-				// 通道还没回来：先借自愈安装再试一次（6 小时限频由 AcpiDriverInstaller 自己管），仍不行就静默等下一轮。
+				// 通道还没回来：先借自愈安装再试一次（限频由 AcpiDriverInstaller 自己管），仍不行就静默等下一轮。
 				AcpiDriverInstaller.EnsureInstalled(force: false, out _);
-				if (!AcpiDriverEc.IsAvailable() && !I2ecInpOut.IsAvailable)
+				if (!AcpiDriverEc.IsAvailable())
 				{
 					return;
 				}
@@ -1051,6 +1057,35 @@ Logger.WriteLine("[fan] 无界 EC 通道：" + EcIo.Detail + " · 当前 " + tem
 		return ok;
 	}
 
+
+	/// <summary>曲线至少要有这么多有效点，少于它按无效处理（避免把一两个点铺满整张表）。</summary>
+	private const int MinimumCurvePoints = 4;
+
+	/// <summary>把曲线补齐到占空比表长度：短轴按最后一个有效点延伸，温度与占空比同序对齐。</summary>
+	private static bool PadCurve(byte[] temps, int[] duties, out byte[] paddedTemps, out int[] paddedDuties)
+	{
+		paddedTemps = Array.Empty<byte>();
+		paddedDuties = Array.Empty<int>();
+		if (temps == null || duties == null)
+		{
+			return false;
+		}
+		int valid = CountValidPoints(temps, duties);
+		if (valid < MinimumCurvePoints)
+		{
+			return false;
+		}
+		int length = WujieFanEc.FanTableActiveLength;
+		paddedTemps = new byte[length];
+		paddedDuties = new int[length];
+		for (int i = 0; i < length; i++)
+		{
+			int source = Math.Min(i, valid - 1);
+			paddedTemps[i] = temps[source];
+			paddedDuties[i] = duties[source];
+		}
+		return true;
+	}
 
 	private static int CountValidPoints(byte[] temps, int[] duties)
 	{

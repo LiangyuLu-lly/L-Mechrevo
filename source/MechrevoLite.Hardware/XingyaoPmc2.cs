@@ -15,8 +15,7 @@ namespace MechrevoLite.Hardware;
 /// 只读命令：<c>F1 12</c> 读状态、<c>F1 13</c> 读 T1、<c>F1 14</c> 读 T2。
 /// 写入命令 <c>F2/F3</c> 与使能 <c>F1 11</c> 属于**写操作**，本类一律不执行。</para>
 ///
-/// <para><b>驱动</b>：I/O 端口访问复用本机已安装的 <c>inpoutx64</c>（与本机无界风扇曲线同一套本地驱动；
-/// LM 只加载、不分发）。未安装时只报告不可用。</para>
+/// <para><b>驱动</b>：I/O 端口访问走内嵌的 PawnIO <c>LpcACPIEC</c> 模块；未安装时只报告不可用。</para>
 ///
 /// <para><b>语义</b>：T1=下限（低于 T1 充电）、T2=上限（高于 T2 主动放电）；仅用于诊断/状态展示，
 /// ⛔ 本类不写任何 EC 阈值。</para>
@@ -39,36 +38,11 @@ internal static class XingyaoPmc2
 
 	private static readonly object Gate = new object();
 
-	private static readonly string[] DllSearchDirs =
-	{
-		AppContext.BaseDirectory,
-		@"E:\JG_BAT",
-		@"D:\JG_BAT",
-		@"C:\JG_BAT",
-		Path.Combine(AppContext.BaseDirectory, "JG_BAT"),
-		Environment.GetFolderPath(Environment.SpecialFolder.System)
-	};
-
 	private static bool _initialized;
 
 	private static bool _available;
 
 	private static string _initDetail = "(未初始化)";
-
-	private static IntPtr _dll;
-
-	[UnmanagedFunctionPointer(CallingConvention.Winapi)]
-	private delegate int Inp32Delegate(short port);
-
-	[UnmanagedFunctionPointer(CallingConvention.Winapi)]
-	private delegate void Out32Delegate(short port, int value);
-
-	[UnmanagedFunctionPointer(CallingConvention.Winapi)]
-	private delegate int IsInpOutDriverOpenDelegate();
-
-	private static Inp32Delegate _inp32;
-
-	private static Out32Delegate _out32;
 
 	/// <summary>星耀 14 平台只认 P916F 板号；单独出现“星耀/XINGYAO”不作为判据，避免把其它星耀模具当成 14。</summary>
 	internal static bool IsXingyaoPlatform()
@@ -100,8 +74,8 @@ internal static class XingyaoPmc2
 			{
 				return sb.ToString();
 			}
-			sb.AppendLine("通道计划：① PawnIO ACPI-EC（0x62/0x66 + 0x92 双字节地址）读 XRAM 0x0D01/0x0D13/0x0D14（无需 inpoutx64）；② 兜底 inpoutx64 PMC2 命令 F1 12/13/14");
-			// 2026-10-22（本机：没有 inpoutx64 就读不到？）：先走已内嵌的 PawnIO 通道读 XRAM —— 限充阈值就在 EC XRAM 0x0D13/0x0D14。
+			sb.AppendLine("通道计划：① PawnIO ACPI-EC（0x62/0x66 + 0x92 双字节地址）读 XRAM 0x0D01/0x0D13/0x0D14；② 兜底走 PawnIO 端口通道读 PMC2 命令 F1 12/13/14");
+			// 先走已内嵌的 PawnIO 通道读 XRAM —— 限充阈值就在 EC XRAM 0x0D13/0x0D14。
 			bool xramOk = TryReadXramValues(out byte xramEnabled, out byte xramT1, out byte xramT2, out string xramDetail);
 			if (xramOk)
 			{
@@ -257,9 +231,9 @@ internal static class XingyaoPmc2
 		try
 		{
 			if (!WaitIbfClear(out _)) return false;
-			_out32(PortCommandStatus, command);
+			Out32(PortCommandStatus, command);
 			if (!WaitIbfClear(out _)) return false;
-			_out32(PortData, value);
+			Out32(PortData, value);
 			if (!WaitIbfClear(out _)) return false;
 			return true;
 		}
@@ -279,75 +253,13 @@ internal static class XingyaoPmc2
 				return _available;
 			}
 			_initialized = true;
-			try
-			{
-				if (!TryLoadDll(out _dll, out string loadDetail))
-				{
-					_initDetail = "inpoutx64.dll 未找到/未安装：" + loadDetail;
-					detail = _initDetail;
-					return false;
-				}
-				if (!NativeLibrary.TryGetExport(_dll, "Inp32", out IntPtr inp)
-					|| !NativeLibrary.TryGetExport(_dll, "Out32", out IntPtr outp))
-				{
-					_initDetail = "inpoutx64.dll 缺少 Inp32/Out32 导出";
-					detail = _initDetail;
-					return false;
-				}
-				_inp32 = Marshal.GetDelegateForFunctionPointer<Inp32Delegate>(inp);
-				_out32 = Marshal.GetDelegateForFunctionPointer<Out32Delegate>(outp);
-				if (NativeLibrary.TryGetExport(_dll, "IsInpOutDriverOpen", out IntPtr openPtr))
-				{
-					IsInpOutDriverOpenDelegate open = Marshal.GetDelegateForFunctionPointer<IsInpOutDriverOpenDelegate>(openPtr);
-					if (open() == 0)
-					{
-						_initDetail = "inpoutx64 驱动未安装/未加载（IsInpOutDriverOpen=0）";
-						detail = _initDetail;
-						return false;
-					}
-				}
-				_available = true;
-				_initDetail = "inpoutx64 可用（本机已安装驱动；LM 只加载、不分发）";
-				detail = _initDetail;
-				return true;
-			}
-			catch (Exception ex)
-			{
-				_initDetail = "初始化异常：" + ex.GetType().Name + " " + ex.Message;
-				detail = _initDetail;
-				return false;
-			}
+			_available = EcLpcIo.TryRawPortRead((ushort)PortCommandStatus, out _, out string portNote);
+			_initDetail = _available
+				? "PawnIO 端口通道可用"
+				: "PawnIO 端口通道不可用（" + portNote + "）";
+			detail = _initDetail;
+			return _available;
 		}
-	}
-
-	private static bool TryLoadDll(out IntPtr handle, out string detail)
-	{
-		handle = IntPtr.Zero;
-		foreach (string name in new[] { "inpoutx64.dll", "inpoutx64" })
-		{
-			if (NativeLibrary.TryLoad(name, out handle))
-			{
-				detail = name;
-				return true;
-			}
-		}
-		foreach (string dir in DllSearchDirs)
-		{
-			try
-			{
-				string path = Path.Combine(dir, "inpoutx64.dll");
-				if (File.Exists(path) && NativeLibrary.TryLoad(path, out handle))
-				{
-					detail = path;
-					return true;
-				}
-			}
-			catch
-			{
-			}
-		}
-		detail = "已搜索应用目录/JG_BAT/System32 均未找到";
-		return false;
 	}
 
 	private static bool TryReadByte(byte subCommand, out byte value, out string detail)
@@ -359,17 +271,17 @@ internal static class XingyaoPmc2
 			{
 				return false;
 			}
-			_out32(PortCommandStatus, CommandFamily);
+			Out32(PortCommandStatus, CommandFamily);
 			if (!WaitIbfClear(out detail))
 			{
 				return false;
 			}
-			_out32(PortData, subCommand);
+			Out32(PortData, subCommand);
 			if (!WaitObfSet(out detail))
 			{
 				return false;
 			}
-			value = (byte)(_inp32(PortData) & 0xFF);
+			value = (byte)(Inp32(PortData) & 0xFF);
 			detail = "ok";
 			return true;
 		}
@@ -385,7 +297,7 @@ internal static class XingyaoPmc2
 		Stopwatch stopwatch = Stopwatch.StartNew();
 		while (stopwatch.ElapsedMilliseconds < TimeoutMs)
 		{
-			if ((_inp32(PortCommandStatus) & 0x02) == 0)
+			if ((Inp32(PortCommandStatus) & 0x02) == 0)
 			{
 				detail = "ok";
 				return true;
@@ -396,12 +308,22 @@ internal static class XingyaoPmc2
 		return false;
 	}
 
+private static int Inp32(short port)
+	{
+		return EcLpcIo.TryRawPortRead((ushort)port, out byte value, out _) ? value & 0xFF : -1;
+	}
+
+	private static void Out32(short port, int value)
+	{
+		EcLpcIo.TryRawPortWrite((ushort)port, (byte)(value & 0xFF), out _);
+	}
+
 	private static bool WaitObfSet(out string detail)
 	{
 		Stopwatch stopwatch = Stopwatch.StartNew();
 		while (stopwatch.ElapsedMilliseconds < TimeoutMs)
 		{
-			if ((_inp32(PortCommandStatus) & 0x01) != 0)
+			if ((Inp32(PortCommandStatus) & 0x01) != 0)
 			{
 				detail = "ok";
 				return true;

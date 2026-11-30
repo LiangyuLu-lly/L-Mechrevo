@@ -556,9 +556,9 @@ internal static class BatteryLimitWriter
 		string acpiNote = note;
 		if (EcLpcIo.TryReadEcIdentity(out _, out _, out note))
 		{
-			// 0x8xxx XRAM 需要先置 0x1060 bit7；LPC 写不可靠，解锁改走 ACPI/inpoutx64。
-			bool unlocked = EcPortIo.TryUnlockEcRamInpOut(out int after);
-			note = "LPC：" + note + " · 解锁：" + (unlocked ? "已确认" : "未确认")
+			// 0x8xxx XRAM 需要先置 0x1060 bit7；LPC 写不可靠，解锁走 ACPI 通道。
+			bool unlocked = EcPortIo.TryUnlockEcRamAcpi(out _, out int after, out string unlockNote);
+			note = "LPC：" + note + " · 解锁：" + (unlocked ? "已确认" : "未确认 " + unlockNote)
 				+ "（0x1060=0x" + (after < 0 ? "读不到" : after.ToString("X2")) + "）";
 			return true;
 		}
@@ -566,13 +566,13 @@ internal static class BatteryLimitWriter
 		return false;
 	}
 
-	/// <summary>充电阈值写：ACPI 优先，失败后由 EcPortIo 回退 inpoutx64。</summary>
+	/// <summary>充电阈值写：走 ACPI 通道。</summary>
 	private static bool TryWriteBatteryAny(int address, byte value, out int readBack)
 	{
 		return EcPortIo.TryWriteBatteryByte(address, value, out readBack);
 	}
 
-	/// <summary>触发写入：ACPI 优先，失败后由 EcPortIo 回退 inpoutx64。</summary>
+	/// <summary>触发写入：走 ACPI 通道。</summary>
 	private static bool TryTriggerBattery(out int readBack)
 	{
 		return EcPortIo.TryWriteBatteryTriggerPulse(out readBack);

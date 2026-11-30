@@ -5,7 +5,7 @@ namespace MechrevoLite.Hardware;
 
 /// <summary>
 /// 2026-10-22（无界风扇曲线）：无界（WUJIE14XA）EC 风扇占空比直写后端 —— 走 PawnIO ACPI EC 0x92/0x93 通道，
-/// 与宝龙达写风扇目标同一条路（不需要 inpoutx64）。
+/// 与宝龙达写风扇目标同一条路。
 ///
 /// <para>依据：无界 EC 的占空比目标为主扇 <c>0x1804</c>、副扇 <c>0x1809</c>（0..200 = 0..100%）；
 /// 无界转速 <c>0xC834/0xC835</c> 已用同一条 ACPI EC 0x92 通道读取（见 <see cref="MechrevoHw.TryReadWujieEcFanSpeeds" />）。
@@ -209,8 +209,8 @@ internal static class WujieFanEc
 				&& EcLpcIo.TryReadByte(0x1809, out int duty2) && duty2 >= 0 && duty2 <= 200;
 			bool tempOk = EcLpcIo.TryReadByte(0x043E, out int temp) && temp > 0 && temp < 120;
 			sb.AppendLine(dutyOk && tempOk
-				? "结论：LPC 通道可读无界占空比/温度 ⇒ 写入也可尝试改走 PawnIO（不依赖 inpoutx64）。"
-				: "结论：LPC 通道读不到（或值不合理）⇒ 写入仍需 inpoutx64（I2EC）或自研 PawnIO I2EC 模块。");
+				? "结论：LPC 通道可读无界占空比/温度 ⇒ 写入也可尝试改走 PawnIO。"
+				: "结论：LPC 通道读不到（或值不合理）⇒ 写入需要 PawnIO I2EC 模块支持。");
 		}
 		catch (Exception ex)
 		{
@@ -239,7 +239,7 @@ internal static class WujieFanEc
 				return sb.ToString();
 			}
 			_ = EcIo.TrySelect(out string ecChannelDetail);
-			sb.AppendLine("EC 通道：" + ecChannelDetail + " · ACPIDriver=" + (AcpiDriverEc.IsAvailable() ? "在" : "不在") + " · I2EC=" + (I2ecInpOut.IsAvailable ? "可用" : "不可用"));
+			sb.AppendLine("EC 通道：" + ecChannelDetail + " · ACPIDriver=" + (AcpiDriverEc.IsAvailable() ? "在" : "不在"));
 			if (!TryReadState(out byte mode, out int duty1, out int duty2, out int tempC, out int fan1Rpm, out int fan2Rpm, out string detail))
 			{
 				sb.AppendLine("读取失败：" + detail);
@@ -252,7 +252,7 @@ internal static class WujieFanEc
 				+ "写曲线只走 table 后端（0x0F20/0x0F50 前 8 字节 + 0x07C6 写 0x04 锁存 + 0x07C5 bit7 隔离），写表失败即交还 EC 原生曲线。");
 			sb.AppendLine("边界：本段只读。");
 			// 2026-10-22（本机：无界能不能走宝龙达那条 PawnIO 路子）：只读探测 LPC EC-RAM 通道是否能摸到无界的
-			// 温度/转速/占空比地址。若能读到合理值，就可以把写入也挪到 PawnIO（不再依赖 inpoutx64）。
+			// 温度/转速/占空比地址。若能读到合理值，就可以把写入也挪到 PawnIO。
 			sb.AppendLine(ProbeLpcPath());
 		}
 		catch (Exception ex)

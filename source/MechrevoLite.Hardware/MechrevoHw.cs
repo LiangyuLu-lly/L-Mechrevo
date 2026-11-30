@@ -1103,7 +1103,14 @@ public class MechrevoHw : IDisposable
     get
     {
         // GCU 的 MBlogoSupport 也是实体 logo 灯证据；耀世等机型只回这个字段，不一定有 Logo/Status。
-        return Capabilities.LogoLight || LogoLightStatusSeen || LightbarMbLogoSupport == true;
+        // 另外两条按「声明/用户指定」放行：声明表把 logoLight 绑到 ec，或用户在设置里指定 EC/USB 通道。
+        // 声明放行只在确实跑 EC 模式时生效：否则声明 ec 但后端给不出 EC 通道，会变成点了没反应的假开关。
+        bool ecDeclared = GcuEcExperimental.Enabled
+            && string.Equals(DeclarationRuntime.ChannelOf("logoLight"), "ec", StringComparison.Ordinal)
+            && EcLogoCapability.Supported;
+        return Capabilities.LogoLight || LogoLightStatusSeen || LightbarMbLogoSupport == true
+            || IteLightingLocal.LogoChannelOverride == 2
+            || ecDeclared;
     }
 }
 
@@ -2486,8 +2493,8 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			{
 				await Task.Delay(5000).ConfigureAwait(continueOnCapturedContext: false);
 				SyncEcFanBoostState();
-				NucQuickSwitches.ApplyPersistedUsbCharge(this);
-				NucQuickSwitches.ApplyPersistedFnLock(this);
+				TongfangEcQuickSwitches.ApplyPersistedUsbCharge(this);
+				TongfangEcQuickSwitches.ApplyPersistedFnLock(this);
 			}
 			catch (Exception ex)
 			{
@@ -2701,6 +2708,11 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 
 	public bool CanSwitchGpuMode(int mode)
 	{
+		// 声明表/保守模式说本机没有显卡切换这条路 ⇒ 直接判不可切（切换服务也走这里）。
+		if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("gpuModeSwitch", "gcu", "ec", "wmi-mailbox"))
+		{
+			return false;
+		}
 		// UMI 30 系有显卡模式切换硬件，但能力位可能不上报；只放两档（混合/直连）。
 		if (IsUmiMachine && IsGcuConnected && (mode == 1 || mode == 2))
 		{
@@ -2941,6 +2953,13 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			{
 				Logger.WriteError(message);
 			}
+			// 未知机型不盲目写：入口只在这台机器确实能写风扇接管位时出现。
+			if (visible && !FanWriter.TakeoverWriteAllowed(out string fanBlockReason))
+			{
+				visible = false;
+				Logger.WriteLineIfChanged("fan-boost-write-blocked",
+					"[fan] 强冷入口不收： " + fanBlockReason);
+			}
 			return visible;
 		}
 	}
@@ -2973,7 +2992,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			//   ⇒ ⭐ 宝龙达（无 GCU）**没有任何下发通路** ⇒ ⭐ 原来无条件 `true` ⇒ ⭐ 开关可见但点了没反应 ❌
 			//   ⇒ ⭐ 现按能力位判据「⭐ 已接好下发路径」收紧：⭐ 宝龙达下**整条隐藏** ✅
 			//   ⚠️ **非宝龙达逐位不变**：⭐ 老接口/GCU 机型仍恒 `true`（⭐ 与改动前逐字一致 ✅）。
-			"usb" => !UsesBaolongda, 
+			"usb" => !UsesBaolongda && !DeclarationRuntime.FeatureBlocked("usbCharge", "ec", "mqtt"),
 			"deepsleep" => DeepSleepSeen, 
 			"copilot" => CopilotSeen || XingyaoQuickSwitch.IsApplicable(this), 
 			// 声明表明文说本机没有这一项（控制台不提供）⇒ 整条隐藏，不做旧判据回退。
@@ -2995,13 +3014,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			"batterylogo" => BatteryLogoSeen, 
 			"gamewhitelist" => GameWhitelistSeen, 
 			"cpuadvperf" => CpuAdvancedPerformanceSeen && SupportsOverclockMenu, 
-			// 2026-10-11（用户拍板「要它，另开一轮做麦克风静音开关」）：麦克风静音的**能力判据**不在 EC/GCU
-			// 上，而在 Windows CoreAudio —— 「本机存在活动的默认录音端点，且它能被激活成 IAudioEndpointVolume
-			// 并读回静音状态」。无录音设备 / 录音端点全被禁用 ⇒ 这里恒 false ⇒ SettingsForm 的
-			// StaticQuick/SupportsQuickSwitch 判据会把「麦克风静音」开关与同名磁贴**整条隐藏**
-			//（实测现象「按能力位隐藏或置灰，不要显示出点不动的开关」）。
-			// ⚠️ 只读探测（带 3s 缓存），不写注册表 / 不写 EC。
-			"micmute" => AudioEndpointMic.Available, 
+			"micmute" => MicrophoneService.Available,
 			_ => false, 
 		};
 	}
@@ -4183,6 +4196,22 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		{
 			return false;
 		}
+		// 白光键盘（声明 wmiWhite）：固件只有亮度档 —— 直写功能号 18，
+		// 不读状态（该机型读功能号 10/18 拿不到有效值）、不碰颜色/模式。
+		if (MechrevoLite.Hardware.EcKeyboardLight.IsWmiWhite)
+		{
+			int whiteLevel = on ? Math.Clamp(brightness0to3, 1, EffectiveKeyboardBrightnessMax()) : 0;
+			bool whiteWrote = wmi.TrySetKeyboardBrightness((byte)whiteLevel);
+			// 该通道没有可用的亮度回读 ⇒ 只认下发结果，不做回读校验。
+			confirmed = whiteWrote;
+			if (whiteWrote)
+			{
+				RecordKeyboardBrightnessApplied(whiteLevel);
+			}
+			Logger.WriteLine("[kbd-white] 亮度档=" + whiteLevel + "/" + EffectiveKeyboardBrightnessMax()
+				+ " ⇒ " + (whiteWrote ? "已下发" : "下发失败"));
+			return true;
+		}
 		// （30 系只读诊断）：每进程一次 raw OutData 探测（ 不写任何字节）
 		ProbeKeyboardRawOnce(wmi);
 		// （追踪「谁把开关/亮度改回开」）：只在宝龙达 30/40 系才打（ 不刷别的机型）
@@ -4722,6 +4751,12 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	// 本机键盘灯亮度**上限**（硬件级）—— UI 滑块与所有下发夹取**共用这一个来源** 。
 	internal static int EffectiveKeyboardBrightnessMax()
 	{
+		// 厂商信箱白光键盘：档数只由声明给（本机没有 EC 亮度寄存器，也不按单区 RGB 的 0~4 档算）。
+		if (MechrevoLite.Hardware.EcKeyboardLight.IsWmiWhite)
+		{
+			int wmiLevels = MechrevoLite.Hardware.EcKeyboardLight.DeclaredLevelsFromManifest;
+			return wmiLevels > 0 ? wmiLevels : 3;
+		}
 		// 声明了亮暗档数的机型以声明为准（例如只有开/关的白光机，界面不该再给出两个亮度）。
 		int declaredLevels = MechrevoLite.Hardware.EcKeyboardLight.DeclaredLevels;
 		if (declaredLevels > 0)
@@ -5544,8 +5579,23 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		}
 	}
 
-	/// <summary>⭐ SMU 自定义后端合并判据：无界 APU 或 星耀 AMD（仅 SMU 链路使用）。</summary>
-	internal bool SmuCustomApu => WujieSmuApu || XingyaoAmdSmuApu;
+	/// <summary>
+	/// ⭐ **显卡遥测能力位**（决定界面「显卡」那一行显不显示，⛔ 不看机型名）：
+	/// 有独显，或 LHM 枚举到了任意 GPU（核显也算 —— T14 这类 APU 本走这条）。
+	/// </summary>
+	internal bool GpuTelemetryCapability =>
+		DgpuGeneration != MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu
+		|| (MechrevoLite.HardwareControl.lhm?.GpuHardwareSeen ?? false);
+
+	/// <summary>
+	/// ⭐ T14 模具（宝龙达）SMU 自定义窄判据：T14 + AMD + 无 NVIDIA 独显 + SMU 就绪。
+	/// <para>⚠️ 与 <see cref="WujieSmuApu" /> **互斥**：T14 只走 SMU 自定义这一条链路，
+	/// ⛔ 不打开无界专属的风扇 EC／EC 限充／键盘。</para>
+	/// </summary>
+	internal bool T14AmdSmuApu => WujieSmuGate.IsT14SmuAllowed();
+
+	/// <summary>⭐ SMU 自定义后端合并判据：无界 APU / 星耀 AMD / T14 模具（仅 SMU 链路使用）。</summary>
+	internal bool SmuCustomApu => WujieSmuApu || XingyaoAmdSmuApu || T14AmdSmuApu;
 
 	/// <summary>
 	/// 自定义档是否只存在本机（固件没有独立的自定义档位）：
@@ -5593,6 +5643,11 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	internal bool TrySetEcFanBoost(bool on, out bool confirmed)
 	{
 		confirmed = false;
+		// 声明表/保守模式说本机没有强冷这条路 ⇒ 不碰 EC（只拒绝"开"，关仍然放行）。
+		if (on && MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox"))
+		{
+			return false;
+		}
 		try
 		{
 			if (!AcpiDriverEc.TryReadByte(1873, out byte value))
@@ -5722,6 +5777,12 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	internal bool TrySetFanBoostViaBackend(bool on, out bool confirmed)
 	{
 		confirmed = false;
+		// 声明表说本机没有这条路（例如该模具强冷通道未验证）⇒ 直接拒绝，不碰任何 EC。
+		if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox"))
+		{
+			Logger.WriteError("[fan] 强冷：声明表判为不可用 ⇒ 拒绝写入（未碰 EC）");
+			return true;
+		}
 		if (!UsesBaolongda)
 		{
 			return false;
@@ -5746,9 +5807,8 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			//   ⇒ 这里先探一次，缺失时如实提示用户去装，而不是只报"EC 写入失败"。
 			if (!PawnIO.RyzenSmuService.IsPawnInstalled())
 			{
-				// 2026-10-29：不再直接放弃。EC 通道现在会在 PawnIO 缺失时回退 inpoutx64（0x62/0x66）；
 				// 是否真的成功由后面的 FanWriter 写入/回读决定，失败再回滚。
-				Logger.WriteError("[fan] PawnIO 驱动未安装 ⇒ 尝试 inpoutx64 EC 回退（0x62/0x66）");
+				Logger.WriteError("[fan] PawnIO 驱动未安装 ⇒ EC 写入会失败，请安装后再试");
 			}
 			// ⭐⭐ 2026-10-18（本机：30/40 系均已实测可用 ⇒ 删除闸门）：⭐ 强冷直接走 `FanWriter`（无需 cfg 验证）✅
 			//   ⚠️ 仍保留：EC 写失败回滚、单次写、13 轮询确认、交回固件安全顺序 ✅
@@ -6183,13 +6243,6 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 				return true;
 			}
 		}
-		if (I2ecInpOut.IsAvailable
-			&& I2ecInpOut.TryReadEcByte(address, out int high, out _)
-			&& I2ecInpOut.TryReadEcByte(address + 1, out int low, out _))
-		{
-			rpm = ((high & 0xFF) << 8) | (low & 0xFF);
-			return true;
-		}
 		if (EcPortIo.TryReadBytes(address, 2, out int[] values) && values.Length == 2)
 		{
 			rpm = ((values[0] & 0xFF) << 8) | (values[1] & 0xFF);
@@ -6284,13 +6337,6 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			}
 			int high = -1;
 			int low = -1;
-			if (I2ecInpOut.IsAvailable
-				&& I2ecInpOut.TryReadEcByte(highAddress, out high, out _)
-				&& I2ecInpOut.TryReadEcByte(highAddress + lowOffset, out low, out _))
-			{
-				rpm = ((high & 0xFF) << 8) | (low & 0xFF);
-				return rpm > 0 && rpm < 8000;
-			}
 			if (EcPortIo.TryReadByte(highAddress, out int highValue)
 				&& EcPortIo.TryReadByte(highAddress + lowOffset, out int lowValue))
 			{
@@ -7729,6 +7775,17 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			//      （⛔ 不会出现"⭐ 显示说开、⭐ 实际是关"⭐ 那种更糟的状态 ✅）
 			bool inverted = BaolongdaToggleInverted(function);
 			byte target = (byte)((inverted ? !on : on) ? 1 : 0);
+			// 写成功后立刻同步界面镜像：否则要等下一次整机状态回读（秒级），
+			// 这段时间里界面读到的是旧值 ⇒ 开关会先弹回去再翻回来。
+			string mirrorKey = function == BaolongdaWmi.Function.TPLock ? "touchpad"
+				: (function == BaolongdaWmi.Function.FnLock ? "fnkey" : string.Empty);
+			void Mirror()
+			{
+				if (mirrorKey.Length > 0)
+				{
+					QuickSwitches[mirrorKey] = on;
+				}
+			}
 			// ⭐ ① 写前先读（⭐ 也是"⭐ 这个功能号真的存在吗"⭐ 的证据 ✅）
 			if (!wmi.TryReadByteChecked(function, out byte before))
 			{
@@ -7738,6 +7795,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			if (before == target)
 			{
 				confirmed = true;
+				Mirror();
 				Logger.WriteLine($"宝龙达 {label}：⭐ 当前寄存器值已是 {target}（⭐ 界面={on}"
 					+ $" · ⭐ 极性{(inverted ? "相反(已取反)" : "相同")} ✅）⇒ ⛔ 不必写（⭐ 直接算确认 ✅）");
 				return true;
@@ -7754,6 +7812,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 				if (wmi.TryReadByteChecked(function, out byte now) && now == target)
 				{
 					confirmed = true;
+					Mirror();
 					Logger.WriteLine($"宝龙达 {label}：⭐ 已写寄存器值 {target}（⭐ 界面={on}"
 						+ $" · ⭐ 极性{(inverted ? "相反(已取反)" : "相同")} ✅）并回读确认 ✅（⭐ 第 {attempt + 1} 次）");
 					return true;
@@ -8050,9 +8109,15 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		{
 			if (wmi.TryReadFanSpeeds(out BaolongdaWmi.FanSpeeds speeds))
 			{
-				// ⚠️ 通道归属见方法注释（⭐ 待真机确认 ⚠️）
-				int gpu = (speeds.First > 0) ? speeds.First : 0;
-				int cpu = (speeds.Second > 0) ? speeds.Second : 0;
+				// 通道归属按模具分：风扇顺序这一支模具与 MRID6 相反 ⇒ 标签必须跟着换，
+				// 否则界面上 CPU/GPU 两行会互换（读数本身都对，只是贴错名字）。
+				bool fanOrderSwapped = MechrevoLite.Hardware.T14Mold.IsMold(out string _);
+				int gpu = fanOrderSwapped
+					? ((speeds.Second > 0) ? speeds.Second : 0)
+					: ((speeds.First > 0) ? speeds.First : 0);
+				int cpu = fanOrderSwapped
+					? ((speeds.First > 0) ? speeds.First : 0)
+					: ((speeds.Second > 0) ? speeds.Second : 0);
 				lock (_legacyStateGate)
 				{
 					GpuFanRpm = gpu;
@@ -9381,6 +9446,12 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	private void OnSystemFanInfo(JObject o)
 	{
 		Interlocked.Exchange(ref _fanInfoReceivedAt, Environment.TickCount64);
+		// 无界这类机型：转速与占空比一律以 EC 为准（0x0464/0x046C、0x75B/0x75C）。
+		// GCU 的 FanInfo 在本机只报主扇，副扇占空比恒 0，写进来会让界面出现「0% 但有转速」。
+		if (FanChannel.FamilyOf(this) == FanChannel.Family.WujieTable)
+		{
+			return;
+		}
 		CpuFanDuty = Int(o, "CpuFanDuty");
 		GpuFanDuty = Int(o, "GpuFanDuty");
 		CpuFanRpm = Int(o, "CpuFanRpm");
@@ -11165,6 +11236,16 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	}
 
 	public async Task SetFanCurve(int type, int[] duties, byte[]? upTemps = null)
+	{
+		// 声明表/保守模式说本机没有风扇曲线这条路 ⇒ 不发布（含 GCU 通道）。
+		if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanCurve", "ec", "gcu", "wmi-mailbox"))
+		{
+			return;
+		}
+		await SetFanCurveCore(type, duties, upTemps).ConfigureAwait(false);
+	}
+
+	private async Task SetFanCurveCore(int type, int[] duties, byte[]? upTemps = null)
 	{
 		if ((type < 0 || type > 1) ? true : false)
 		{

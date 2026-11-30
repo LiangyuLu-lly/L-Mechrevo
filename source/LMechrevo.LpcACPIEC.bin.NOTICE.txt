@@ -26,4 +26,4 @@ layout) were taken; no third-party code was copied.
 
 ⚠️ This module grants raw port I/O for ports 0x62/0x66 only. It is loaded lazily, only while a
    caller actually needs XRAM access, and is never used to reach ports outside that allowlist.
-   WinRing0 / inpoutx64 are deliberately NOT used (their drivers are non-compliant to redistribute).
+   WinRing0 is deliberately NOT used (its driver is non-compliant to redistribute).
