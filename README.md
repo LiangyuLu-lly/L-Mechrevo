@@ -1,4 +1,4 @@
-# L-Mechrevo-Next
+# L-Mechrevo
 在L-Mechrevo基础上进行了大幅重构 UI重做 适配更多机型
 **中文** | [English](README.en.md)
 
