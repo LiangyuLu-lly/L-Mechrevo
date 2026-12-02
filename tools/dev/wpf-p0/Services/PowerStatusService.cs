@@ -63,7 +63,13 @@ internal static class PowerStatusService
                     }
                 }
             }
-            int percent = HardwareControl.GetBatteryChargePercentage();
+            // 与本体 UI 同源：先取 Windows 判据（WindowsBattery），读不到再退回硬件/系统判据，
+            // 避免没有电池遥测通道的机型（Code01 一类）在悬浮窗里空着。
+            int percent = WindowsBattery.ReadPercent();
+            if (percent <= 0)
+            {
+                percent = HardwareControl.GetBatteryChargePercentage();
+            }
             if (percent <= 0)
             {
                 try

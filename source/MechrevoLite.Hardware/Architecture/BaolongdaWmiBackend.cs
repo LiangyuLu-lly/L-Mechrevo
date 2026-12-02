@@ -32,11 +32,25 @@ internal sealed class BaolongdaWmiBackend : IBackendModule
 		// 色彩增强走 Windows 本地 gamma/矩阵（与后端无关），校色走 Windows 颜色管理的本地 ICC。
 		FeatureDeclaration displayEffect = new FeatureDeclaration(FeatureAvailability.Supported,
 			BackendChannel.Local, "本地软件色彩增强（Win32 gamma/矩阵）", new[] { "win32:gamma" });
-        // 宝龙达机型没有联网校色通道（本地 ICC 也不做该功能）。
-        FeatureDeclaration colorCalibration = new FeatureDeclaration(FeatureAvailability.Unsupported,
-            BackendChannel.None, "宝龙达无联网校色通道", new string[0]);
+        // 校色：厂商侧没有联网校色通道，但本地那条路（Windows 颜色管理 + 自定义 ICC 文件）与后端无关，
+        // 自定义校色不需要任何厂商命令 ⇒ 声明为本地通道，界面不封死。
+        FeatureDeclaration colorCalibration = new FeatureDeclaration(FeatureAvailability.Supported,
+            BackendChannel.Local, "本地 ICC 校色（Windows 颜色管理）", new[] { "win32:icm" });
+        // T14 模具的实际灯光配置（本机实机）：单色白光键盘、无 Logo 灯、无灯带、无铰链灯、无同步灯。
+        // ⛔ 不按能力位猜：能力位是出厂默认值，在这支模具上并不可信。
+        bool t14Mold = MechrevoLite.Hardware.T14Mold.IsMold(out string _);
+        if (t14Mold)
+        {
+            logo = new FeatureDeclaration(FeatureAvailability.Unsupported, BackendChannel.None,
+                "该模具无 Logo 灯", new string[0]);
+            lightbar = new FeatureDeclaration(FeatureAvailability.Unsupported, BackendChannel.None,
+                "该模具无灯带", new string[0]);
+        }
+        // 风扇曲线走的是「0xB20 掩码 + 0xC83C/0xC83D 目标 + 功能号 13 读回」这条软件闭环，
+        // 与功能号 20/21 无关；该模具上这套写入已实测被 EC 接受（掩码与目标回读一致）⇒ 放开。
         FeatureDeclaration fanCurve = new FeatureDeclaration(FeatureAvailability.Supported,
-			BackendChannel.WmiMailbox, "宝龙达软件闭环风扇曲线", new[] { "wmi:Baolongda.FanCurve" });
+            BackendChannel.WmiMailbox, "宝龙达软件闭环风扇曲线", new[] { "wmi:Baolongda.FanCurve" });
+		// 强冷：这一支后端统一声明为可用，个别模具没有这条通道的，在机型声明表里写 none 拦掉（模具差异不写在代码里）。
 		FeatureDeclaration fanBoost = new FeatureDeclaration(FeatureAvailability.Supported,
 			BackendChannel.Ec, "宝龙达本地 EC 强冷（目标 + 掩码）", new[] { "ec:FanTargets+0xB20" });
 		FeatureDeclaration chargeLimit = new FeatureDeclaration(FeatureAvailability.Supported,
@@ -88,6 +102,14 @@ WmiMailbox
         FeatureDeclaration hingeLight4 = probe.HingeCapability
             ? new FeatureDeclaration(FeatureAvailability.Supported, BackendChannel.WmiMailbox, "能力位上报铰链灯", new[] { "registry:Capabilities.HingeLight" })
             : new FeatureDeclaration(FeatureAvailability.Unknown, BackendChannel.None, "能力位未上报铰链灯", new string[0]);
+        if (t14Mold)
+        {
+            // 该模具只有一把单色白光键盘（亮度档），其它灯光一律没有。
+            keyboardLight4 = new FeatureDeclaration(FeatureAvailability.Supported, BackendChannel.WmiMailbox,
+                "单色白光键盘（亮度档）", new[] { "wmi:Baolongda.KeyboardBrightness" });
+            hingeLight4 = new FeatureDeclaration(FeatureAvailability.Unsupported, BackendChannel.None,
+                "该模具无铰链灯", new string[0]);
+        }
         FeatureDeclaration syncLight4 = probe.SyncCapability
             ? new FeatureDeclaration(FeatureAvailability.Supported, BackendChannel.WmiMailbox, "能力位上报同步灯", new[] { "registry:Capabilities.SyncLight" })
             : new FeatureDeclaration(FeatureAvailability.Unknown, BackendChannel.None, "能力位未上报同步灯", new string[0]);

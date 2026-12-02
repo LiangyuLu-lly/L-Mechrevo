@@ -18,6 +18,7 @@
     <Window.Resources>
         <Style TargetType="ComboBoxItem">
             <Setter Property="Padding" Value="6,3" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="Margin" Value="0" />
             <Setter Property="MinHeight" Value="24" />
             <Setter Property="FontSize" Value="10" />
@@ -513,7 +514,27 @@
                     </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource Card}">
+	<Border x:Name="KbdKindCard" Style="{StaticResource Card}">
+		<StackPanel>
+			<Grid>
+				<Grid.ColumnDefinitions>
+					<ColumnDefinition Width="*" />
+					<ColumnDefinition Width="Auto" />
+				</Grid.ColumnDefinitions>
+				<TextBlock Grid.Column="0" Text="键盘灯类型纠偏" Style="{StaticResource CardTitle}" VerticalAlignment="Center" />
+				<ComboBox x:Name="KbdKindCombo" Grid.Column="1" Style="{DynamicResource RoundCombo}" MinWidth="132" FocusVisualStyle="{x:Null}" HorizontalAlignment="Right" SelectionChanged="KbdKindCombo_SelectionChanged">
+					<ComboBoxItem Content="自动判断" Tag="auto" />
+					<ComboBoxItem Content="单区白光" Tag="white" />
+					<ComboBoxItem Content="单区 RGB" Tag="single" />
+					<ComboBoxItem Content="四区 RGB" Tag="four" />
+					<ComboBoxItem Content="单键 RGB" Tag="perkey" />
+				</ComboBox>
+			</Grid>
+			<TextBlock Text="自动判断按 0x766 能力位与键盘设备区分；同机型高低配（单区 RGB / 白光）分不清时在这里指定。" Style="{StaticResource Hint}" />
+		</StackPanel>
+	</Border>
+
+                <Border x:Name="StripRowCard" Style="{StaticResource Card}">
                     <StackPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -531,7 +552,7 @@
                     </StackPanel>
                 </Border>
 
-                <Border Style="{StaticResource Card}">
+                <Border x:Name="LogoRowCard" Style="{StaticResource Card}">
                     <StackPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -548,6 +569,13 @@
                         <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text_12}" Style="{StaticResource Hint}" />
                     </StackPanel>
                 </Border>
+
+                <Grid x:Name="LogoChannelRow" Margin="0,2,0,8">
+                    <TextBlock x:Name="LogoChannelTitle" Style="{StaticResource CardTitle}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="LogoChannelCombo" Width="190" HorizontalAlignment="Right" Style="{DynamicResource RoundCombo}"
+                              SelectionChanged="LogoChannel_Changed" />
+                </Grid>
+                <TextBlock x:Name="LogoChannelHint" Style="{StaticResource Hint}" />
 
                 <Grid Margin="0,2,0,8">
                     <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text_11}" Style="{StaticResource CardTitle}" />
@@ -626,6 +654,35 @@
                                       HorizontalAlignment="Right" VerticalAlignment="Center"
                                       Click="OverlayLock_Click" />
                         </Grid>
+                        <TextBlock Text="显示项目（逐项可调）" Style="{StaticResource Hint}" Margin="0,10,0,0" />
+                        <Grid Margin="0,4,0,0">
+                            <TextBlock Text="GPU 行" VerticalAlignment="Center" />
+                            <WrapPanel HorizontalAlignment="Right">
+                                <CheckBox x:Name="OverlayItemGpuTemp" Content="温度" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuFreq" Content="频率" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuRpm" Content="转速" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuDuty" Content="占空" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuPower" Content="功耗" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuUsage" Content="占用" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemGpuMemory" Content="显存" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                            </WrapPanel>
+                        </Grid>
+                        <Grid Margin="0,4,0,0">
+                            <TextBlock Text="CPU 行" VerticalAlignment="Center" />
+                            <WrapPanel HorizontalAlignment="Right">
+                                <CheckBox x:Name="OverlayItemCpuTemp" Content="温度" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuFreq" Content="频率" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuRpm" Content="转速" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuDuty" Content="占空" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuPower" Content="功耗" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuUsage" Content="占用" Margin="0,0,10,0" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                                <CheckBox x:Name="OverlayItemCpuMemory" Content="内存" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                            </WrapPanel>
+                        </Grid>
+                        <Grid Margin="0,4,0,0">
+                            <TextBlock Text="电池行" VerticalAlignment="Center" />
+                            <CheckBox x:Name="OverlayItemBattery" Style="{DynamicResource HeaderSwitch}" HorizontalAlignment="Right" VerticalAlignment="Center" Click="OverlayItem_Click" />
+                        </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
                             <Button Content="{x:Static loc:WpfStrings.SettingsWindow_Content_6}" Style="{StaticResource FlatButton}" Click="OverlayToggle_Click" />
                             <Button Content="{x:Static loc:WpfStrings.SettingsWindow_Content_5}" Style="{StaticResource FlatButton}" Click="OverlayReset_Click" Margin="0" />
@@ -638,7 +695,16 @@
                     <StackPanel>
                         <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text_2}" Style="{StaticResource CardTitle}" />
                         <TextBlock x:Name="AboutVersionText" Text="L-Mechrevo" Style="{StaticResource Hint}" />
+                        <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,2">
+                            <Hyperlink Click="OpenRepository_Click" Foreground="{DynamicResource AccentBrush}" TextDecorations="None">
+                                <Run Text="https://github.com/LiangyuLu-lly/L-Mechrevo" />
+                            </Hyperlink>
+                        </TextBlock>
                         <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text}" Style="{StaticResource Hint}" TextWrapping="Wrap" />
+                        <Grid Margin="0,6,0,0">
+                            <TextBlock Text="{x:Static loc:WpfStrings.StartupUpdateCheck}" VerticalAlignment="Center" />
+                            <CheckBox x:Name="CheckUpdatesCheck" Content="{x:Static loc:WpfStrings.Enabled}" Style="{DynamicResource HeaderSwitch}" HorizontalAlignment="Right" Click="CheckUpdates_Click" />
+                        </Grid>
                         <StackPanel x:Name="FeedbackButtonsPanel" Orientation="Horizontal" Margin="0,8,0,0">
                             <Button x:Name="CheckUpdateButton" Content="{x:Static loc:WpfStrings.CheckUpdateButton_Content}" Style="{StaticResource FlatButton}" Click="CheckUpdate_Click" Margin="0,0,8,0" />
                             <Button Content="{x:Static loc:WpfStrings.SettingsWindow_Content_4}" Style="{StaticResource FlatButton}" Click="OpenFeedback_Click" Margin="0,0,8,0" />

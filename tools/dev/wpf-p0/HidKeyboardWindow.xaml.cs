@@ -10,6 +10,9 @@ using L_Mechrevo.WpfP0.Resources;namespace L_Mechrevo.WpfP0;
 public partial class HidKeyboardWindow : Window
 {
     private readonly L_Mechrevo.WpfP0.Services.PerKeyRgbView _rgb;
+    private OriginalStyleWindow? _powerOwner;
+    private bool _powerEditPending;
+    private bool _applying;
 
     private readonly (int Mode, string Name)[] _effects;
     private System.Drawing.Color _color = System.Drawing.Color.FromArgb(0, 120, 255);
@@ -19,9 +22,10 @@ public partial class HidKeyboardWindow : Window
         InitializeComponent();
         _rgb = rgb;
         _effects = LightingCatalog.VisibleHidEffects(L_Mechrevo.WpfP0.Services.WpfBackend.Hw?.Capabilities.KeyboardType ?? 0)
-            .Concat(HidStreamerEffects.Extra)
             .ToArray();
         PowerCheck.IsChecked = _rgb.KbPowerOn;
+        InitWelcomeSection();
+        PowerCheck.Click += (_, _) => _powerEditPending = true;
         InputSourceCombo.SelectedIndex = _rgb.UseGlobalInput ? 0 : 1;
         BrightnessSlider.Value = Math.Clamp(_rgb.Brightness, 0, 100);
         BrightnessText.Text = ((int)BrightnessSlider.Value) + "%";
@@ -46,6 +50,18 @@ public partial class HidKeyboardWindow : Window
             }
         }
         RefreshParams();
+    }
+
+    internal void ObservePowerFrom(OriginalStyleWindow? owner)
+    {
+        _powerOwner = owner;
+        owner?.ObserveLightPower(LightingTopics.Keyboard, this, on =>
+        {
+            if (!_powerEditPending && !_applying)
+            {
+                PowerCheck.IsChecked = on;
+            }
+        });
     }
 
     private static bool HasColor(int mode) => mode is 0 or 3 or 9;
@@ -335,6 +351,100 @@ public partial class HidKeyboardWindow : Window
             System.Windows.Media.Color.FromArgb(_color.A, _color.R, _color.G, _color.B));
     }
 
+    private (byte R, byte G, byte B)[] _welcomeColors = Array.Empty<(byte R, byte G, byte B)>();
+    private bool _welcomeArmed;
+
+    private void InitWelcomeSection()
+    {
+        _welcomeColors = WpfBackend.LoadWelcomeColors();
+        BuildWelcomeSwatches();
+    }
+
+    private void BuildWelcomeSwatches()
+    {
+        WelcomeColorRow.Children.Clear();
+        for (int i = 0; i < _welcomeColors.Length; i++)
+        {
+            int index = i;
+            Button swatch = new()
+            {
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                Margin = new Thickness(0, 0, 6, 0),
+                Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(
+                    _welcomeColors[index].R, _welcomeColors[index].G, _welcomeColors[index].B)),
+                ToolTip = "第 " + (index + 1) + " 个颜色，点击修改"
+            };
+            swatch.Click += (_, _) => PickWelcomeColor(index);
+            WelcomeColorRow.Children.Add(swatch);
+        }
+    }
+
+    private void PickWelcomeColor(int index)
+    {
+        ColorPickerWindow picker = new(System.Drawing.Color.FromArgb(
+            _welcomeColors[index].R, _welcomeColors[index].G, _welcomeColors[index].B))
+        {
+            Owner = this
+        };
+        if (picker.ShowDialog() == true && picker.Result is System.Drawing.Color picked)
+        {
+            _welcomeColors[index] = ((byte)picked.R, (byte)picked.G, (byte)picked.B);
+            WpfBackend.SaveWelcomeColors(_welcomeColors);
+            BuildWelcomeSwatches();
+            StatusText.Text = "迎宾配色已更新";
+        }
+    }
+
+    private bool _welcomeBusy;
+
+    private async void WelcomeWrite_Click(object sender, RoutedEventArgs e)
+    {
+        if (_welcomeBusy) return;
+        if (!_welcomeArmed)
+        {
+            _welcomeArmed = true;
+            StatusText.Text = "再点一次确认写入（会写进键盘闪存，完全关机后上电播放）";
+            return;
+        }
+        var colors = WpfBackend.LoadWelcomeColors();
+        await RunWelcomeCommandAsync(() => WpfBackend.WriteFirmwareWelcomeAsync(3, 5, 100, 1, colors),
+            "已写入固件迎宾，完全关机后再开机生效", "固件迎宾写入未完成，请确认键盘已连接后重试");
+    }
+
+    private async void WelcomeClear_Click(object sender, RoutedEventArgs e)
+    {
+        if (_welcomeBusy) return;
+        await RunWelcomeCommandAsync(WpfBackend.ClearFirmwareWelcomeAsync,
+            "已发送清除命令，完全关机后可验证", "固件迎宾清除命令发送失败");
+    }
+
+    private async Task RunWelcomeCommandAsync(Func<Task<bool>> command, string success, string failure)
+    {
+        _welcomeArmed = false;
+        _welcomeBusy = true;
+        WelcomeActions.IsEnabled = false;
+        WelcomeColorRow.IsEnabled = false;
+        StatusText.Text = "正在设置固件迎宾…";
+        bool ok = false;
+        try
+        {
+            ok = await command();
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteError("[firmware-welcome] 操作失败：" + ex.Message);
+        }
+        finally
+        {
+            _welcomeBusy = false;
+            WelcomeActions.IsEnabled = true;
+            WelcomeColorRow.IsEnabled = true;
+        }
+        if (IsLoaded) StatusText.Text = ok ? success : failure;
+    }
+
     private void Color_Click(object sender, RoutedEventArgs e)
     {
         ColorPickerWindow picker = new(_color) { Owner = this };
@@ -462,32 +572,34 @@ public partial class HidKeyboardWindow : Window
 
     private async void Apply_Click(object sender, RoutedEventArgs e)
     {
+        if (_applying)
+        {
+            return;
+        }
+        _applying = true;
+        _powerEditPending = false;
+        PowerCheck.IsEnabled = false;
+        bool power = PowerCheck.IsChecked == true;
+        bool powerWasOn = _powerOwner?.DisplayedLightPower(LightingTopics.Keyboard) ?? _rgb.KbPowerOn;
         try
         {
-            bool power = PowerCheck.IsChecked == true;
+            if (!_rgb.IsConnected && !await _rgb.EnsureHidReadyAsync() && !_rgb.Connect())
+            {
+                StatusText.Text = (power ? WpfStrings.HidKeyboardWindow_xaml_Text_9 : WpfStrings.HidKeyboardWindow_xaml_Text_7)
+                    + _rgb.LastError;
+                return;
+            }
             _rgb.KbPowerOn = power;
             if (!power)
             {
-                bool offReady = _rgb.IsConnected || await _rgb.EnsureHidReadyAsync() || _rgb.Connect();
-                if (!offReady)
-                {
-                    _rgb.KbPowerOn = true;
-                    StatusText.Text = WpfStrings.HidKeyboardWindow_xaml_Text_7 + _rgb.LastError;
-                    return;
-                }
-                _rgb.StopCurrentEffect();
+                await Task.Run(_rgb.StopCurrentEffect);
                 _rgb.SaveConfig();
+                PublishAppliedPower(power, powerWasOn);
                 StatusText.Text = WpfStrings.HidKeyboardWindow_xaml_Text_8;
                 return;
             }
             int brightness = Math.Clamp((int)Math.Round(BrightnessSlider.Value), 0, 100);
             _rgb.Brightness = brightness;
-            bool ready = _rgb.IsConnected || await _rgb.EnsureHidReadyAsync() || _rgb.Connect();
-            if (!ready)
-            {
-                StatusText.Text = WpfStrings.HidKeyboardWindow_xaml_Text_9 + _rgb.LastError;
-                return;
-            }
             int localMode = HidStreamerEffects.ToLocalModeFromSelection(SelectedMode);
             ApplyEffectParams(localMode);
             if (FpsCombo.SelectedItem is ComboBoxItem fpsItem
@@ -497,8 +609,11 @@ public partial class HidKeyboardWindow : Window
                 _rgb.TargetFps = Math.Clamp(fps, 15, 60);
             }
             _rgb.KbHidMode = localMode;
-            _rgb.StartMode(localMode);
-            _rgb.ApplyBrightnessToDevice();
+            await Task.Run(() =>
+            {
+                _rgb.StartMode(localMode);
+                _rgb.ApplyBrightnessToDevice();
+            });
             _rgb.SaveConfig();
             // ⭐ 2026-11-19（本机）：HID 键盘亮度是连续的 0..100 ⇒ 精确值也写进通道存档，
             //   开机重放才能还原到这个百分比（rgb.cfg 只是设备侧副本）。
@@ -517,11 +632,27 @@ public partial class HidKeyboardWindow : Window
             {
                 Logger.WriteLine("[light-cfg] 单键 RGB 亮度存档失败：" + ex.GetType().Name);
             }
+            PublishAppliedPower(power, powerWasOn);
             StatusText.Text = WpfStrings.HidKeyboardWindow_xaml_Text_10;
         }
         catch (Exception ex)
         {
             StatusText.Text = WpfStrings.CpuTuningWindow_xaml_Text_6 + ex.Message;
+        }
+        finally
+        {
+            _applying = false;
+            PowerCheck.IsEnabled = true;
+            PowerCheck.IsChecked = _powerOwner?.DisplayedLightPower(LightingTopics.Keyboard) ?? _rgb.KbPowerOn;
+        }
+    }
+
+    private void PublishAppliedPower(bool power, bool powerWasOn)
+    {
+        if (power != powerWasOn)
+        {
+            WpfBackend.SaveLightChannelPower(LightingTopics.Keyboard, power, "HID 键盘灯光编辑器");
+            _powerOwner?.ShowAppliedLightPower(LightingTopics.Keyboard, power);
         }
     }
 

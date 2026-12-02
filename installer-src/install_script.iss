@@ -4,27 +4,27 @@
 
 [Setup]
 AppName=L-Mechrevo
-AppVerName=L-Mechrevo beta23.8.6
+AppVerName=L-Mechrevo beta23.8.7
 AppId={{8F4E2C71-9B3A-4D6E-A1C2-7E5B9D0F3A64}
-AppVersion=beta23.8.6
+AppVersion=beta23.8.7
 AppPublisher=L-Mechrevo contributors
 AppCopyright=Copyright (C) 2026 L-Mechrevo contributors. GPL-3.0-only.
 DefaultDirName={autopf}\L-Mechrevo
 DefaultGroupName=L-Mechrevo
 #ifdef NOGCU
-OutputBaseFilename=LM-beta23.8.6-setup
+OutputBaseFilename=LM-beta23.8.7-setup
 #else
 #ifdef NOGCU_PAYLOAD
-OutputBaseFilename=LM-beta23.8.6-nopayload-setup
+OutputBaseFilename=LM-beta23.8.7-nopayload-setup
 #else
-OutputBaseFilename=LM-beta23.8.6-full-setup
+OutputBaseFilename=LM-beta23.8.7-full-setup
 #endif
 #endif
 UninstallDisplayIcon={app}\L-Mechrevo.exe
 SetupIconFile=files\favicon.ico
-VersionInfoVersion=23.8.6.0
-VersionInfoProductVersion=23.8.6.0
-UninstallDisplayName=L-Mechrevo beta23.8.6
+VersionInfoVersion=23.8.7.0
+VersionInfoProductVersion=23.8.7.0
+UninstallDisplayName=L-Mechrevo beta23.8.7
 Compression=lzma2
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -45,7 +45,6 @@ Source: "files\HidSharp.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "files\L-Mechrevo.deps.json"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\L-Mechrevo.dll"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\MechrevoLite.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "files\L-Mechrevo.dll.config"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\L-Mechrevo.exe"; DestDir: "{app}"; Flags: ignoreversion 
 ; 2026-10-13（r25）：⛔ 【不再打包启动壳】。实测现象：
 ;   「然后我们启动壳删除吧,想想微软自带的那个下载已经有了 删了干净一点，也不会引入新的bug」
@@ -91,9 +90,11 @@ Source: "files\Resources\qrcode4.png"; DestDir: "{app}\Assets\Resources"; Flags:
 ;   ✅ 修法：⭐ 用通配符整目录铺到 `{app}\usbmmidd_v2`（⭐ 与 `GetDriverDir()` 的路径逐字一致 ✅）
 ;   ⚠️ 许可：⭐ 该驱动按自带 `usbmmidd_v2\License.txt`（Amyuni）分发，⛔ 不另给许可文本（原样带上 ✅）
 Source: "files\usbmmidd_v2\*"; DestDir: "{app}\usbmmidd_v2"; Flags: ignoreversion recursesubdirs createallsubdirs 
-Source: "files\zh-CN\L-Mechrevo.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
-Source: "files\zh-CN\MechrevoLite.Core.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
-Source: "files\zh-CN\Microsoft.Win32.TaskScheduler.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\L-Mechrevo.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\en-US\L-Mechrevo.resources.dll"; DestDir: "{app}\Language\en-US"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\MechrevoLite.Core.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\en-US\MechrevoLite.Core.resources.dll"; DestDir: "{app}\Language\en-US"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\Microsoft.Win32.TaskScheduler.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
 Source: "files\THIRD_PARTY_NOTICES,2.txt"; DestDir: "{app}\LICENSES"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion
 
 ; 2026-10-10 合规（包内补齐）：应用内「关于 L-Mechrevo —— 开源许可与致谢」窗口的说明文案承诺
@@ -318,6 +319,8 @@ Type: files; Name: "{app}\PawnIO\*.bin"
 Type: files; Name: "{app}\COPYING.PawnIO.txt"
 Type: files; Name: "{app}\更新日志.txt"
 Type: files; Name: "{app}\用前必看.txt"
+; 清理旧版根目录文化卫星程序集，统一迁移到 Language\{culture}。
+Type: filesandordirs; Name: "{app}\zh-CN"
 ; 2026-10-13（许可去重，owner 原话「合并」）：[Files] 里原本有两条把 GPL-3.0 正文写成 {app}\LICENSES\LICENSE.txt
 ;   （原 :43 / :63；源文件 files\LICENSE,1.txt 与 ,2.txt 逐字节相同，也与 ..\LICENSES\GPL-3.0.txt 相同，
 ;   即同一份 GPL 正文在安装目录里出现了两次）—— 已删除那两条，引用一律改指 {app}\LICENSES\LICENSE（横幅 + GPL 全文）。

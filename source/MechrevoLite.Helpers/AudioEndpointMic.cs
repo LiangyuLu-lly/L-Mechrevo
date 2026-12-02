@@ -3,31 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace MechrevoLite.Helpers;
 
-/// <summary>
-/// 2026-10-11（用户拍板「要它，另开一轮做麦克风静音开关」）：**默认录音端点**的静音开关。
-///
-/// 路径（用户指定「最可靠路径：Windows CoreAudio 端点静音」）：
-///   <c>MMDeviceEnumerator.GetDefaultAudioEndpoint(eCapture, eConsole)</c>
-///   → <c>IMMDevice.Activate(IID_IAudioEndpointVolume)</c>
-///   → <c>IAudioEndpointVolume::SetMute / GetMute</c>。
-///
-/// 设计要点：
-/// <list type="bullet">
-/// <item><b>能力判据</b>＝「本机存在**活动的默认录音端点**且它能被激活成 IAudioEndpointVolume，
-/// 并且 GetMute 能读回」。三者任一失败 ⇒ <see cref="Available" /> 为 false ⇒
-/// 界面侧（<c>MechrevoHw.SupportsQuickSwitch("micmute")</c>）按能力位**隐藏**该开关与磁贴，
-/// ⛔ 不显示一个点不动的开关（实测现象「否则按能力位隐藏或置灰，不要显示出点不动的开关」）。
-/// 无录音设备（含全部录音端点被禁用/拔出）时 <c>GetDefaultAudioEndpoint</c> 返回
-/// <c>E_NOTFOUND</c>(0x80070490) ⇒ 判为不支持。</item>
-/// <item><b>状态回读</b>：<see cref="IsMuted" /> 复用同一次激活，带 <see cref="ProbeIntervalMs" />
-/// 的短缓存（避免界面定时器每秒枚举一次设备树）；<see cref="TrySetMute" /> **总是**现场下发
-/// 并现场读回，不读缓存 ⇒ 下发后的界面状态不会滞后。</item>
-/// <item><b>副作用边界</b>：只调用 <c>SetMute</c>（= 系统音量状态，与用户在「声音设置」里点静音等价），
-/// ⛔ 不写注册表、⛔ 不写 EC/NVRAM、⛔ 不改电源计划、⛔ 不落任何 AppConfig 键。</item>
-/// <item>线程：全部 COM 调用都在调用者线程上同步完成（界面路径即 STA 的 UI 线程）。
-/// 任何异常都被吞掉并折算成「不可用/失败」——静音开关失灵绝不许影响主界面。</item>
-/// </list>
-/// </summary>
+/// <summary>通过 Windows CoreAudio 读取、设置和确认默认录音端点的静音状态。</summary>
 internal static class AudioEndpointMic
 {
 	/// <summary>CLSCTX_ALL（mmdeviceapi.h 的 CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER | CLSCTX_LOCAL_SERVER | CLSCTX_REMOTE_SERVER）。</summary>
@@ -39,7 +15,7 @@ internal static class AudioEndpointMic
 	/// <summary>ERole.eConsole（mmdeviceapi.h）—— 与系统「声音设置」默认设备一致的那一个。</summary>
 	private const int RoleConsole = 0;
 
-	/// <summary>状态缓存时长：界面定时器最密每秒一轮，这里 3s 足够且把设备枚举开销摊薄。</summary>
+	/// <summary>探测结果短期缓存，减少默认录音端点枚举。</summary>
 	private const long ProbeIntervalMs = 3000L;
 
 	private static readonly Guid IidAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
@@ -56,29 +32,14 @@ internal static class AudioEndpointMic
 
 	private static string _lastNote = "尚未探测";
 
-	/// <summary>本机当前是否有可静音的默认录音端点。界面能力位就是它。</summary>
-	internal static bool Available
+	/// <summary>读取同一快照的可用性与静音状态，不可用时返回 false。</summary>
+	internal static bool TryGetMute(out bool muted)
 	{
-		get
+		Probe(force: false);
+		lock (Gate)
 		{
-			Probe(force: false);
-			lock (Gate)
-			{
-				return _available;
-			}
-		}
-	}
-
-	/// <summary>默认录音端点当前是否处于静音。不可用时为 false（调用方应先看 <see cref="Available" />）。</summary>
-	internal static bool IsMuted
-	{
-		get
-		{
-			Probe(force: false);
-			lock (Gate)
-			{
-				return _muted;
-			}
+			muted = _available && _muted;
+			return _available;
 		}
 	}
 

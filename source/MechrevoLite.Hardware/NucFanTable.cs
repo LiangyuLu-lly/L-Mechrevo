@@ -169,6 +169,12 @@ internal static class NucFanTable
     internal static bool TrySetFanRamp(bool enabled, int speedMs, out string detail)
     {
         detail = "";
+        // 1927 只存在于同方那套 16 点曲线表里：别的通道没有这一位，不写；关闭方向照常放行。
+        if (enabled && DeclarationRuntime.FeatureBlocked("fanCurve", "ec", "gcu", "wmi-mailbox", "local"))
+        {
+            detail = "本机没有同方 16 点曲线表 ⇒ 不写 1927";
+            return false;
+        }
         int value = enabled
             ? 0x80 | (Math.Clamp(speedMs, 100, 12700) / 100)
             : 0x81;

@@ -134,6 +134,11 @@ internal sealed class PerformanceService : IPerformanceService
     {
         get
         {
+            // 声明表说本机没有这条通道 ⇒ 直接不给（模具差异以表为准）。
+            if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox"))
+            {
+                return false;
+            }
             BackendProbe? probe = _backend.Probe;
             // ⚠️ 迁移点：BackendProbe.SupportsQuick("fanboost") 只认 GCU 能力位，宝龙达会判 false；
             //   服务层补上 UsesBaolongda（与 WinForms 侧 2026-10-19 的修复同一判据）。
@@ -164,8 +169,11 @@ internal sealed class PerformanceService : IPerformanceService
             }
             try
             {
-                // 宝龙达：暂停曲线闭环 → 写满转 → 功能号 13 回读（≥1500 rpm 才算确认）。
-                bool handled = hw.TrySetFanBoostViaBackend(on, out bool confirmed);
+                (bool handled, bool confirmed) = await Task.Run(() =>
+                {
+                    bool result = hw.TrySetFanBoostViaBackend(on, out bool verified);
+                    return (result, verified);
+                }).ConfigureAwait(false);
                 if (!handled)
                 {
                     return ServiceResult.Fail(WpfStrings.QuickFanBoostBackendUnavailable);

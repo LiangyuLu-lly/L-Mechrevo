@@ -33,6 +33,20 @@ public partial class UpdateWindow : Window
             UpdatePackageChoice.IsChecked = !_useInstaller;
             InstallerPackageChoice.IsChecked = _useInstaller;
         }
+        if (!info.UpdateAvailable)
+        {
+            // 已是最新：标题不能还写「发现新版本」，但服务器上最新一版的内容照常显示，只是不给下载入口。
+            HeadingText.Text = WpfStrings.L("已是最新版本", "You are up to date");
+            StatusText.Text = WpfStrings.L("当前版本 ", "Current version ")
+                + (info.CurrentVersion ?? L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseVersion)
+                + WpfStrings.L(" 已是最新，下面是该版本的更新内容", " is up to date; notes below");
+            DownloadUpdateButton.Visibility = Visibility.Collapsed;
+            PackageChoicePanel.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            HeadingText.Text = WpfStrings.L("发现新版本", "New version available");
+        }
     }
 
     /// <summary>当前选中的下载内容：选了安装包就用安装包那份资产，否则用免安装更新包。</summary>
@@ -154,6 +168,7 @@ public partial class UpdateWindow : Window
                     StatusText.Text = WpfStrings.L("安装器启动失败", "Failed to start installer");
                     return;
                 }
+                MechrevoLite.Update.UpdateChecker.ResetCache();
                 StatusText.Text = WpfStrings.L("安装器已启动，主程序即将退出", "Installer started; the app will exit");
                 Application.Current.Shutdown();
                 return;
@@ -176,6 +191,7 @@ public partial class UpdateWindow : Window
                 StatusText.Text = startReason;
                 return;
             }
+            MechrevoLite.Update.UpdateChecker.ResetCache();
             StatusText.Text = WpfStrings.L("更新器已启动，主程序即将退出", "Updater started; the app will exit");
             Application.Current.Shutdown();
         }

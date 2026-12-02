@@ -24,26 +24,76 @@
         "fanTelemetry": { "channel": "ec", "params": { "rpmPercentMax": "6000" } },
         "modeSpy": { "channel": "ec", "params": { "officePlAddr": "0x783", "officePlSilent": "0x19", "officePlBalance": "0x2D", "officeFanTier": "0x744", "fanTierBalance": "0x46", "fanTierSilent": "0x40" } },
         "tcc": { "channel": "ec", "params": { "disabled": "1", "smu": "1" } },
-        "chargeLimit": { "channel": "ec", "params": { "upper": "0x7B9", "lower": "0x7D0", "gate": "0x7C3", "romId": "0x770", "effect": "0x742", "allowNoDgpu": "1" } },
+        "chargeLimit": { "channel": "ec", "params": { "upper": "0x7B9", "lower": "0x7D0", "gate": "0x7C3", "romId": "0x770", "effect": "0x742", "allowNoDgpu": "1", "upperOnly": "1" } },
         "usbCharge": { "channel": "ec", "params": { "ec": "1" } },
         "fanCurve": { "channel": "ec", "params": { "gpuCurve": "0", "disabled": "1" } },
         "fanTier": { "channel": "ec", "params": { "base": "0x744", "tiers": "3", "slow": "64/72/82", "mid": "70/80/90", "fast": "78/88/100", "modes": "silent,balanced,custom" } },
         "keyboardBacklight": { "channel": "ec", "params": { "white": "0x78C", "trigger": "0x767", "levels": "2", "whiteOnly": "1", "scheme": "pf", "hotkey": "0", "latch": "0", "rgbControl": "0x7C5", "modeIndex": "0x7AB", "support": "0x766" } },
         "logoLight": "none",
-        "acRecovery": "none"
+        "lightbar": "none",
+        "acRecovery": "none",
+        "customMode": { "channel": "ec" }
       }
     },
     {
       "id": "wujie-x",
       "profile": "tongfang.ec.core",
       "match": { "boardPrefixes": ["WJ"], "modelKeywords": ["无界14X", "无界15X", "无界 14X", "无界 15X", "WUJIE14X", "WUJIE15X", "WUJIE 14X", "WUJIE 15X"] },
-      "channels": { "performanceMode": { "channel": "wujie-smu" }, "logoLight": "none", "lightbar": "none", "fanRpm": "none" }
+      "channels": { "performanceMode": { "channel": "wujie-smu" }, "hotkey": { "channel": "ec", "params": { "apNotify": "1" } }, "logoLight": "none", "lightbar": "none", "fanRpm": "none",
+                    "plCustom": { "channel": "ec", "params": { "trigger": "1", "turbo": "1", "customFlag": "1", "modeIndex": "1" } },
+                    "keyboardBacklight": { "channel": "ec-white", "params": { "whiteOnly": "1", "levels": "2", "white": "0x78C", "trigger": "0x767" } }, "customMode": { "channel": "smu" } }
     },
     {
       "id": "umi-nuc",
       "profile": "tongfang.ec.core",
       "match": { "boardPrefixes": ["LAPKC"], "modelKeywords": ["NUC X15"] },
-      "channels": { "performanceMode": { "channel": "wmi-umi" }, "lightbar": { "channel": "umi-hdram" } }
+      "channels": { "performanceMode": { "channel": "wmi-umi" }, "lightbar": { "channel": "umi-hdram" }, "logoLight": "none" }
+    },
+    {
+      "id": "baolongda-t14-wujie14",
+      "match": { "boardPrefixes": ["WUJIE14", "T140", "T141"], "modelKeywords": ["WUJIE14"], "biosPrefixes": ["T140", "T141"] },
+      "channels": {
+        "chargeLimit": "none",
+        "fanCurve": "none",
+        "fanBoost": "none",
+        "usbCharge": "none",
+        "acRecovery": "none",
+        "logoLight": "none",
+        "lightbar": "none",
+        "hingeLight": "none",
+        "syncLight": "none",
+        "controlMode": "none",
+        "gpuModeSwitch": "none",
+        "gpuHotSwap": "none",
+        "igpuOnly": "none",
+        "quickSwitch": "none",
+        "colorCalibration": { "channel": "local" },
+        "winkey": "none",
+        "performanceMode": { "channel": "wmi-mailbox" },
+        "fanRpm": { "channel": "wmi-mailbox" },
+        "keyboardBacklight": { "channel": "wmi-white", "params": { "wmiWhite": "1", "levels": "3" } },
+        "customMode": { "channel": "smu" }
+      }
+    },
+    {
+      "id": "baolongda-mrid6-verified",
+      "match": { "boardPrefixes": ["MRID6"] },
+      "channels": {
+        "customMode": { "channel": "wmi-mailbox" }
+      }
+    },
+    {
+      "id": "xingyao-14-p916f",
+      "match": { "boardPrefixes": ["P916F"] },
+      "channels": {
+        "lightbar": "none",
+        "logoLight": "none",
+        "chargeLimit": { "channel": "pmc2", "params": { "state": "0x0D01", "t1": "0x0D13", "t2": "0x0D14", "get": "0xF1", "setT1": "0xF2", "setT2": "0xF3", "dataPort": "0x68", "cmdPort": "0x6C" } },
+        "keyboardBacklight": { "channel": "xingyao-kbst", "params": { "hardwareAutonomous": "1", "sleepTimeout": "1", "hideEffects": "1", "hideBrightness": "1", "kbst": "0x35", "get": "0x0B", "set": "0x0C" } },
+        "fanBoost": "none",
+        "fanCurve": "none",
+        "customMode": { "channel": "smu" }
+      }
     }
   ],
   "platformCodes": [

@@ -9,14 +9,19 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>L-Mechrevo</AssemblyName>
-    <Version>23.8.6.0</Version>
-    <AssemblyVersion>23.8.6.0</AssemblyVersion>
-    <FileVersion>23.8.6.0</FileVersion>
-    <InformationalVersion>beta23.8.6</InformationalVersion>
+    <Version>23.8.7.0</Version>
+    <AssemblyVersion>23.8.7.0</AssemblyVersion>
+    <FileVersion>23.8.7.0</FileVersion>
+    <InformationalVersion>beta23.8.7</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>L_Mechrevo.WpfP0</RootNamespace>
     <StartupObject>L_Mechrevo.WpfP0.App</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!-- 截图预览版：-p:LightPreview=true 时打开 LIGHT_PREVIEW，强制显示灯光通道并把开关显示为开且不下发。正常构建不含该符号。 -->
+  <PropertyGroup Condition="'$(LightPreview)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIGHT_PREVIEW</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -54,5 +59,13 @@
     <Exec Command="dotnet run --project &quot;$(MSBuildThisFileDirectory)..\layer-guard\LayerGuard.csproj&quot; -c Release"
 
           ConsoleToMSBuild="true" />
+  </Target>
+
+  <Target Name="MoveSatelliteAssembliesAfterBuild" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)../Move-SatelliteAssemblies.ps1&quot; -Root &quot;$([System.String]::Copy('$(TargetDir)').TrimEnd('\'))&quot;" />
+  </Target>
+
+  <Target Name="MoveSatelliteAssembliesAfterPublish" AfterTargets="Publish" Condition="'$(OS)' == 'Windows_NT'">
+    <Exec Command="powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)../Move-SatelliteAssemblies.ps1&quot; -Root &quot;$([System.String]::Copy('$(PublishDir)').TrimEnd('\'))&quot;" />
   </Target>
 </Project>

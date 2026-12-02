@@ -79,6 +79,13 @@ internal static class EcTriggerByte
 	/// <summary>按当前值算出目标值并写回（读-改-写整对加锁）。</summary>
 	internal static bool TryApply(byte setBits, byte clearBits, bool ownUsbPulse = false, bool ownQuickSwitch = false)
 	{
+		// 这支模具的 EC 地址表与同方不同：触发字节也不落位。
+		if (MechrevoLite.Hardware.T14Mold.IsMold(out string _))
+		{
+			Logger.WriteLineIfChanged("t14-trigger-byte-blocked",
+				"[quick] 该机型 EC 地址表与同方不同 ⇒ 拒绝写触发字节 0x" + Address.ToString("X"));
+			return false;
+		}
 		if (!Enabled)
 		{
 			return true;

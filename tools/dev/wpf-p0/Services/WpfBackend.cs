@@ -116,7 +116,18 @@ internal static class WpfBackend
     internal static bool XingyaoReadVisualMode(out int mode, out string detail) => XingyaoPerformanceMode.TryReadVisualMode(out mode, out detail);
 
     /// <summary>星耀键盘休眠超时设置。</summary>
-    internal static bool XingyaoSetKeyboardSleepTimeout(bool alwaysOn, out string detail)
+    /// <summary>按秒数设置星耀键盘灯超时（0 = 常亮；15/30/60 秒为试写+读回校验）。</summary>
+internal static bool XingyaoSetKeyboardSleepSeconds(int seconds, out string detail)
+=> MechrevoLite.Hardware.XingyaoQuickSwitch.TrySetKeyboardSleepTimeout(seconds, out detail);
+
+/// <summary>读回星耀键盘灯状态字（KBST）。</summary>
+internal static bool XingyaoKeyboardState(out int state, out string detail)
+=> MechrevoLite.Hardware.XingyaoQuickSwitch.TryReadKeyboardState(out state, out detail);
+
+/// <summary>键盘灯是否由硬件自主（软件只能设超时，没有开关/亮度/颜色）。</summary>
+internal static bool KeyboardLightHardwareAutonomous
+=> MechrevoLite.Hardware.DeclarationRuntime.Flag("keyboardBacklight", "hardwareAutonomous");
+internal static bool XingyaoSetKeyboardSleepTimeout(bool alwaysOn, out string detail)
         => XingyaoQuickSwitch.TrySetKeyboardSleepTimeout(alwaysOn, out detail);
 
     /// <summary>NUC 极致狂暴的虚拟档位常量。</summary>
@@ -138,6 +149,51 @@ internal static class WpfBackend
 
     /// <summary>当前是否由本地 EC 接管（EC 模式）。</summary>
     internal static bool EcModeActive => GcuEcMode.IsEcMode;
+    internal static bool GcuConnectRetrySuppressed => GcuEcMode.ConnectRetrySuppressed;
+    internal static bool ShouldOfferGcuImport(BackendProbe? probe) => GcuEcMode.ShouldOfferGcuImport(probe?.Hw ?? HwOrProgram);
+    internal static void EnterEcModeWhenGcuMissing(string reason) => GcuEcMode.AutoEnterEcModeWhenGcuMissing(reason);
+    internal static void SuppressGcuConnectRetry(string reason) => GcuEcMode.SuppressConnectRetryForRun(reason);
+
+    internal static bool IsDeclaredAbsent(string feature) => FeatureVisibility.IsDeclaredAbsent(feature);
+    internal static bool ShowControlModeCard => FeatureVisibility.ControlModeCard(HwOrProgram);
+    internal static bool ShowChargeLimitCard => FeatureVisibility.ChargeLimitCard;
+    internal static bool ChargeLimitSliderAllowed => FeatureVisibility.ChargeLimitSliderAllowed;
+    internal static bool ChargeLimitUsesSteppedLevels => FeatureVisibility.ChargeLimitUsesSteppedLevels;
+    internal static bool SyncEcModeVisual => FeatureVisibility.SyncEcModeVisual;
+    internal static bool ShowDgpuRows => FeatureVisibility.DgpuRows(HwOrProgram);
+    internal static bool ShowPl4Row => FeatureVisibility.Pl4Row(HwOrProgram);
+    internal static bool ShowFanCard => FeatureVisibility.FanCard(HwOrProgram);
+    internal static bool ShowCustomMode(bool ecModeActive) => FeatureVisibility.CustomMode(HwOrProgram, ecModeActive, MachineGcuConnected);
+    internal static bool ShowCustomModeFor(BackendProbe? probe) => FeatureVisibility.CustomMode(probe?.Hw, EcModeActive, MachineGcuConnected);
+    internal static bool LogoLightAvailable(BackendProbe? probe) => FeatureVisibility.LogoLightAvailable(probe?.Hw);
+    internal static bool IsBaolongdaBackend(BackendProbe probe) => probe.ActiveBackend == MechrevoBackendKind.Baolongda;
+    internal static bool IsNucUmiBackend(BackendProbe probe) => probe.Hw?.IsNucUmiFamily == true;
+    internal static MechrevoBackendKind DeclaredBackendKind => BackendRouter.LastDecision?.Backend ?? MechrevoBackendKind.None;
+    internal static bool DeclaredBackendIsGcu => DeclaredBackendKind == MechrevoBackendKind.Gcu;
+    internal static bool HasDeclaredBackend => DeclaredBackendKind != MechrevoBackendKind.None;
+    internal static void SyncGcuLanguage(BackendProbe? probe, string? language) => GcuLanguageSync.Request(probe?.Hw, language);
+
+    internal static IDisposable StartAcpiKeyMonitor(Action pressed, Action<int> acpiCode)
+    {
+        var monitor = new PerformanceKeyService();
+        monitor.Pressed += pressed;
+        monitor.AcpiCode += acpiCode;
+        monitor.Start();
+        return monitor;
+    }
+
+    internal static bool TryGetKeyboardDisplayState(out int brightness, out bool powerOn)
+    {
+        var hw = HwOrProgram;
+        brightness = hw?.KeyboardBrightness ?? -1;
+        powerOn = hw?.KeyboardPower == true;
+        return hw != null;
+    }
+    internal static string FanTierName(int tier) => EcFanTier.TierName(tier);
+    internal static void SetPl4UnitDouble(bool doubleUnit) => HwOrProgram?.SetPl4UnitDouble(doubleUnit);
+    internal static void ClearActiveCustomPower() => PlCustomService.ClearActive();
+    internal static void MarkEcKeyboardActive() => GcuEcKeyboard.MarkActive();
+    internal static bool IsEcWhiteKeyboard => EcKeyboardFacts.White || EcKeyboardLight.IsWhiteOnly;
 
     /// <summary>当前实际运行的硬件后端（同方 GCU / 同方 EC / 宝龙达 / NUC-UMI / 星耀 / 老 MIFS）。</summary>
     internal static MechrevoLite.Hardware.Architecture.BackendKind ActiveBackendKind =>
@@ -179,15 +235,19 @@ internal static class WpfBackend
     internal static bool IgpuTrySetOnly(bool on, bool stopDisplayContainer, out string detail)
         => AcpiGpuHotSwitch.TrySetIgpuOnly(on, stopDisplayContainer, out detail);
 
-    /// <summary>标记"强制静音"状态。</summary>
-    internal static void IgpuMarkForcedSilence() => AcpiGpuHotSwitch.MarkForcedSilence();
+    /// <summary>切换核显直连；rolledBack 表示开启失败后已把独显拉回可用。</summary>
+    internal static bool IgpuTrySetOnly(bool on, bool stopDisplayContainer, out string detail, out bool rolledBack)
+        => AcpiGpuHotSwitch.TrySetIgpuOnly(on, stopDisplayContainer, out detail, out rolledBack);
 
-    /// <summary>清除"强制静音"状态。</summary>
-    internal static void IgpuClearForcedSilence() => AcpiGpuHotSwitch.ClearForcedSilence();
+    /// <summary>独显是否已静默（按设备状态判定，不看固件位）。</summary>
+    internal static bool IgpuSilenceActive => AcpiGpuHotSwitch.IsDgpuSilenced();
 
-    /// <summary>开机恢复被强制静音的显卡状态。</summary>
-    internal static bool IgpuRecoverForcedSilenceOnStartup(out string detail)
-        => AcpiGpuHotSwitch.TryRecoverForcedSilenceOnStartup(out detail);
+    /// <summary>保底拉回独显：上电 → 重扫 → 启用 → 起服务 → 校验，幂等。</summary>
+    internal static bool IgpuRescueDgpu(out string detail) => AcpiGpuHotSwitch.TryRescueDgpu(out detail);
+
+    /// <summary>上次切换没收尾时开机补跑一次保底拉回。</summary>
+    internal static bool IgpuRetryPendingRescueOnStartup(out string detail)
+        => AcpiGpuHotSwitch.TryRecoverPendingRescueOnStartup(out detail);
 
     // ── 机型/能力枚举与零散硬件事实（界面层只经这里读） ──
 
@@ -196,18 +256,19 @@ internal static class WpfBackend
     internal const FeatureAvailability FeatureUnknown = FeatureAvailability.Unknown;
 
     /// <summary>是否属同方家族（只读事实）。</summary>
-    internal static bool IsTongfangFamily => MachineIdentity.Collect().TongfangFamily;
+    internal static bool IsTongfangFamily => BackendRouter.CurrentIdentity.TongfangFamily;
 
     // ── GCU 预热窗口（首次安装本程序 / 首次装载 GCU / 从 EC 切回 GCU 后的 5 分钟） ──
     /// <summary>启动时按机型事实打开预热窗口（界面层不直接碰硬件类型）。</summary>
     internal static void BeginGcuWarmupOnStartup()
     {
+        if (!IsTongfangFamily) return;
         MechrevoLite.Hardware.GcuWarmup.BeginIfFirstRun();
         MechrevoLite.Hardware.GcuWarmup.BeginIfFirstGcuInstall();
     }
 
     /// <summary>是否处于 GCU 预热窗口内。</summary>
-    internal static bool GcuWarmupActive => MechrevoLite.Hardware.GcuWarmup.IsActive;
+    internal static bool GcuWarmupActive => IsTongfangFamily && MechrevoLite.Hardware.GcuWarmup.IsActive;
 
     /// <summary>预热窗口的触发原因。</summary>
     internal static string GcuWarmupReason => MechrevoLite.Hardware.GcuWarmup.Reason;
@@ -226,6 +287,15 @@ internal static class WpfBackend
     internal static bool MachineIsWujieSmuApu => Hw?.WujieSmuApu == true;
     internal static bool MachineIsSmuCustomApu => Hw?.SmuCustomApu == true;
 
+    /// <summary>
+    /// 显卡遥测能力位：界面「显卡」那一行显不显示，只看这条。
+    /// <para>判据是探测事实（有独显 / LHM 枚举到任意 GPU），⛔ 不看机型名。</para>
+    /// </summary>
+    internal static bool GpuTelemetryCapability => Hw?.GpuTelemetryCapability == true;
+
+    /// <summary>白光键盘（厂商信箱亮度档）：界面只留电源 + 亮度，不显示颜色/灯效/速度。</summary>
+    internal static bool KeyboardWmiWhite => MechrevoLite.Hardware.EcKeyboardLight.IsWmiWhite;
+
     /// <summary>自定义档在固件里没有槽位（无界 / 星耀 APU / 宝龙达）：档位记忆只能由软件承担。</summary>
     internal static bool MachineCustomModeIsLocalOnly => Hw?.CustomModeIsLocalOnly == true;
     internal static bool MachineIsIntelNuc => Hw?.IsIntelNucMachine == true;
@@ -240,7 +310,8 @@ internal static class WpfBackend
     internal static int GpuTemp => Hw?.GpuTemp ?? -1;
     internal static int CpuFanRpm => Hw?.CpuFanRpm ?? -1;
     internal static int GpuFanRpm => Hw?.GpuFanRpm ?? -1;
-    internal static int BatteryPercent => Hw?.BatteryPercent ?? -1;
+    // EC-only 机型没有 GCU 推送 ⇒ hw.BatteryPercent 恒 0；0 不能当成有效值，回退系统判据。
+    internal static int BatteryPercent => (Hw?.BatteryPercent ?? -1) > 0 ? Hw!.BatteryPercent : WindowsBattery.ReadPercent();
     internal static int RamUsage => Hw?.RamUsage ?? -1;
     internal static double RamUsedGb => Hw?.RamUsedGb ?? -1;
     internal static int VramUsedMb => Hw?.VramUsedMb ?? -1;
@@ -417,14 +488,14 @@ internal static class WpfBackend
             }
             if (channel == BackendChannel.AcpiWmi)
             {
-                return ApplyLocalDimming(on);
+                return await ApplyLocalDimmingAsync(on).ConfigureAwait(false);
             }
             // 通道未声明（Unknown/None）：保留旧行为 —— GCU 在线走后端，否则走本地 EC。
             if (service != null && Hw?.IsGcuConnected == true)
             {
                 return await service.SwitchLocalDimming(on).ConfigureAwait(false);
             }
-            return MechrevoLite.Hardware.GcuEcMode.IsEcMode && ApplyLocalDimming(on);
+            return MechrevoLite.Hardware.GcuEcMode.IsEcMode && await ApplyLocalDimmingAsync(on).ConfigureAwait(false);
         }
         catch
         {
@@ -441,6 +512,69 @@ internal static class WpfBackend
     {
         LightChannelSettings saved = LightingSettingsStore.Load("Keyboard/Ctrl", "Single");
         return ReapplySavedKeyboardRgb(saved.PowerOn, saved.Effect, saved.Light, saved.BrightnessPct);
+    }
+
+    /// <summary>
+    /// Logo 灯是不是走本地 EC 通道。
+    /// <para>EC 只能表达三种效果（固定色 / 7 色呼吸 / 硬件彩虹），列表要按这个能力给。</para>
+    /// </summary>
+    internal static bool LogoLightOnEcChannel
+    {
+        get
+        {
+            MechrevoHw? hw = Hw;
+            return hw != null && FeatureGate.Get(FeatureId.LogoLight, hw).Channel == BackendChannel.Ec;
+        }
+    }
+
+    /// <summary>
+    /// 退出前把 Logo 灯写回固件。平时下发只进内存，进程一退就会回落到固件里存的单色；
+    /// 这里用保存位重发一次，退出后 Logo 还能保持用户选的效果。
+    /// </summary>
+    internal static void HandBackLogoToFirmware()
+    {
+        try
+        {
+            if (LogoLightOnEcChannel)
+            {
+                // EC 通路的 Logo 写在 EC 寄存器里，本来就是持久的。
+                return;
+            }
+            if (!MechrevoLite.Hardware.GcuEcExperimental.LocalLogoLight)
+            {
+                // 本机 Logo 走服务通道，本地直写不是同一个持有者，别在这里抢。
+                Logger.WriteError("[logo] 退出写回跳过（Logo 由服务通道持有）");
+                return;
+            }
+            LightChannelSettings saved = MechrevoLite.Hardware.LightingSettingsStore.Load("HidLightbar_Logo/Ctrl", "Single");
+            if (!saved.PowerOn)
+            {
+                return;
+            }
+            bool ok = MechrevoLite.Hardware.IteLightingLocal.TryApplyLogo(
+                saved.Effect, true, saved.Light, saved.Speed, saved.ColorArgb, out string detail, save: 1);
+            Logger.WriteError("[logo] 退出写回固件（effect=" + saved.Effect + " light=" + saved.Light + " save=1）⇒ "
+                + (ok ? "OK" : "FAIL") + " · " + detail);
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteError("[logo] 退出写回固件失败：" + ex.GetType().Name + " " + ex.Message);
+        }
+    }
+
+    /// <summary>单键键盘是否已就绪（顺带尝试一次连接）。开机重放据此提早开始，不必固定干等。</summary>
+    internal static bool TryEnsureHidKeyboardReady()
+    {
+        try
+        {
+            // EnsurePerKeyRgb 内部已经补过一次连接，这里只看结果，避免同一轮连两次。
+            KeyboardRgb? kb = EnsurePerKeyRgb();
+            return kb?.IsConnected == true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>当前是不是 HID 单键键盘（界面据此决定亮度是连续 0..100 还是档位）。</summary>
@@ -474,8 +608,14 @@ internal static class WpfBackend
                 kb.KbPowerSyncFromHardware(false);
                 return true;
             }
-            kb.StartMode(ResolveSavedKeyboardHidMode(effect, kb.ActiveMode));
-            kb.StartMode(ResolveSavedKeyboardHidMode(effect, kb.ActiveMode));
+            // ⛔ 模式号不能是 -1：帧线程会拿着无效模式建起来又立刻退出，键盘一直黑着，
+            //    要等界面重新应用一次才亮。没有存档模式号就沿用本机记着的模式。
+            int mode = ResolveSavedKeyboardHidMode(effect, kb.ActiveMode >= 0 ? kb.ActiveMode : kb.KbHidMode);
+            kb.KbHidMode = mode;
+            // 固件可能已退回自己的默认模式，这时推帧不生效（要手动拨一次开关才亮）⇒ 先回自定义模式再起帧流。
+            bool customMode = kb.ReInitCustomMode();
+            Logger.WriteError("[light-restore] 键盘回自定义模式 ⇒ " + (customMode ? "OK" : "未确认") + "（模式=" + mode + "）");
+            kb.RestartMode(mode);
             // ⭐ 2026-11-19（本机）：HID 键盘亮度是连续的 0..100 —— 有精确值就按原值还原，
             //   老存档没有这个字段才退回档位×25（与旧版行为一致）。
             int percent = brightnessPct >= 0 ? Math.Clamp(brightnessPct, 0, 100) : Math.Clamp(light, 0, 4) * 25;
@@ -495,14 +635,29 @@ internal static class WpfBackend
     /// <summary>存档里的效果 id：HID 单键机存的是 "hid:N" ⇒ 直接就是帧流的模式号。</summary>
     private static int ResolveSavedKeyboardHidMode(string? effect, int fallback)
     {
-        if (!string.IsNullOrWhiteSpace(effect)
-            && effect.StartsWith("hid:", StringComparison.Ordinal)
-            && int.TryParse(effect.AsSpan(4), out int mode)
-            && mode > 0)
+        if (!string.IsNullOrWhiteSpace(effect))
         {
-            return mode;
+            if (effect.StartsWith("hid:", StringComparison.Ordinal)
+                && int.TryParse(effect.AsSpan(4), out int mode)
+                && mode >= 0)
+            {
+                return mode;
+            }
         }
-        return fallback;
+        // 存档里没有模式号（老存档/只有开关被保存过）时沿用本机记着的模式，别把用户正在用的效果改掉。
+        if (fallback >= 0)
+        {
+            return fallback;
+        }
+        int legacy = effect switch
+        {
+            "Breathing" => 0,
+            "Rainbow" => 4,
+            "ColorMarquee" => 4,
+            _ => 9
+        };
+        Logger.WriteLine("[light-restore] 键盘存档效果 " + (effect ?? "(空)") + " 没有模式号 ⇒ 按 " + legacy + " 重放");
+        return legacy;
     }
 
     /// <summary>
@@ -523,13 +678,13 @@ internal static class WpfBackend
             }
             if (channel == BackendChannel.AcpiWmi)
             {
-                return ApplyLcdOverdrive(on);
+                return await ApplyLcdOverdriveAsync(on).ConfigureAwait(false);
             }
             if (service != null && Hw?.IsGcuConnected == true)
             {
                 return await service.SwitchLcdOverdrive(on).ConfigureAwait(false);
             }
-            return MechrevoLite.Hardware.GcuEcMode.IsEcMode && ApplyLcdOverdrive(on);
+            return MechrevoLite.Hardware.GcuEcMode.IsEcMode && await ApplyLcdOverdriveAsync(on).ConfigureAwait(false);
         }
         catch
         {
@@ -545,60 +700,96 @@ internal static class WpfBackend
 
     internal static void MarkDisplayToggleReplayDone() => DisplayToggleReplayDone = true;
 
-    internal static bool ApplyLocalDimming(bool on)
+    private static readonly System.Threading.SemaphoreSlim LocalDimmingApplyGate = new(1, 1);
+
+    private static async Task<bool> ApplyLocalDimmingAsync(bool on)
     {
+        var hw = HwOrProgram;
+        await LocalDimmingApplyGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (on)
+            return await Task.Run(async () =>
             {
-                // ⭐ EC/ACPI 这两个开关只在【状态变化】时真正生效：固件已经是"开"时再写"开"等于没写。
-                //   用户看到的就是"按钮开了却没效果，关了再开才行" ⇒ 开之前先关一次制造边沿。
-                //   ⛔ 这次关不发意图（不把用户记忆改掉），关失败也无所谓，继续开。
-                MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLocalDimming(false, rememberIntent: false);
-                System.Threading.Thread.Sleep(120);
-            }
-            if (!MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLocalDimming(on))
-            {
-                return false;
-            }
-            HwOrProgram?.ApplyLocalDimmingState(on);
-            LocalDimmingAppliedOn = on;
-            return true;
+                if (!ReferenceEquals(hw, HwOrProgram)) return false;
+                if (on)
+                {
+                    // ⭐ EC/ACPI 这两个开关只在【状态变化】时真正生效：固件已经是"开"时再写"开"等于没写。
+                    //   用户看到的就是"按钮开了却没效果，关了再开才行" ⇒ 开之前先关一次制造边沿。
+                    //   ⛔ 这次关不发意图（不把用户记忆改掉），关失败也无所谓，继续开。
+                    MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLocalDimming(false, rememberIntent: false);
+                    await Task.Delay(120).ConfigureAwait(false);
+                }
+                if (!MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLocalDimming(on))
+                {
+                    return false;
+                }
+                hw?.ApplyLocalDimmingState(on);
+                LocalDimmingAppliedOn = on;
+                return true;
+            }).ConfigureAwait(false);
         }
         catch
         {
             return false;
+        }
+        finally
+        {
+            LocalDimmingApplyGate.Release();
         }
     }
 
     /// <summary>本机这一轮是否成功下发过 OD 的"开"（同分区控光：没有回读通道，用下发结果代替）。</summary>
     internal static bool LcdOverdriveAppliedOn { get; private set; }
 
-    internal static bool ApplyLcdOverdrive(bool on)
+    private static readonly System.Threading.SemaphoreSlim OverdriveApplyGate = new(1, 1);
+
+    private static async Task<bool> ApplyLcdOverdriveAsync(bool on)
     {
+        var hw = HwOrProgram;
+        await OverdriveApplyGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (on)
+            return await Task.Run(async () =>
             {
-                // ⭐ 与分区控光同一条规则：固件只在状态变化时真正生效 ⇒ 开之前先关一次制造边沿。
-                MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLcdOverdrive(false, rememberIntent: false);
-                System.Threading.Thread.Sleep(120);
-            }
-            if (!MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLcdOverdrive(on))
-            {
-                return false;
-            }
-            HwOrProgram?.ApplyLcdOverdriveState(on);
-            LcdOverdriveAppliedOn = on;
-            return true;
+                if (!ReferenceEquals(hw, HwOrProgram)) return false;
+                if (on)
+                {
+                    // ⭐ 与分区控光同一条规则：固件只在状态变化时真正生效 ⇒ 开之前先关一次制造边沿。
+                    MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLcdOverdrive(false, rememberIntent: false);
+                    await Task.Delay(120).ConfigureAwait(false);
+                }
+                if (!MechrevoLite.Hardware.AcpiDisplaySwitch.TrySetLcdOverdrive(on))
+                {
+                    return false;
+                }
+                hw?.ApplyLcdOverdriveState(on);
+                LcdOverdriveAppliedOn = on;
+                return true;
+            }).ConfigureAwait(false);
         }
         catch
         {
             return false;
         }
+        finally
+        {
+            OverdriveApplyGate.Release();
+        }
     }
 
     /// <summary>确保自定义档服务已创建（物理键改绑「轮换自定义」与自定义档页都依赖它）。</summary>
+    /// <summary>界面直接改写了档位存储后，让服务层丢掉缓存重新读，避免切档还按旧设置下发。</summary>
+    internal static void ReloadPerfModes()
+    {
+        try
+        {
+            MechrevoLite.Mode.PerfModeService.Instance?.ReloadModesFromStore();
+        }
+        catch
+        {
+        }
+    }
+
     internal static bool EnsurePerfModeService()
     {
         try
@@ -625,6 +816,12 @@ internal static class WpfBackend
     /// <summary>ACPIDriver 设备是否可用（EC 通道的前提）。</summary>
     internal static bool AcpiDriverAvailable => MechrevoLite.Hardware.AcpiDriverInstaller.IsDeviceAvailable();
 
+    /// <summary>厂商 EC 窗口是否可用（宝龙达模具 + 内核驱动就绪）：走这条路不需要 ACPIDriver。</summary>
+    internal static bool VendorEcAvailable => MechrevoLite.Hardware.BaolongdaVendorEc.EnsureReady();
+
+    /// <summary>EC 通道是否可用：ACPIDriver 或 厂商 EC 窗口任一可用即可。</summary>
+    internal static bool EcChannelAvailable => AcpiDriverAvailable || VendorEcAvailable;
+
     /// <summary>装机目录带着驱动文件时，后台尝试把驱动装上（失败只记日志，不弹窗）。</summary>
     internal static void EnsureAcpiDriverInBackground()
     {
@@ -635,13 +832,13 @@ internal static class WpfBackend
     internal static string AcpiDriverDetail => MechrevoLite.Hardware.AcpiDriverInstaller.Describe();
 
     /// <summary>GCU 服务登记在、但可执行载荷缺失（登记残留，写入无人应答）。</summary>
-    internal static bool GcuPayloadMissing => !MachineIdentity.Collect().GcuPayloadPresent;
+    internal static bool GcuPayloadMissing => IsTongfangFamily && !BackendRouter.CurrentIdentity.GcuPayloadPresent;
 
     /// <summary>就绪判定的可读说明（缺什么一眼可见）。</summary>
-    internal static string GcuPayloadDetail => MachineIdentity.Collect().GcuPayloadSource;
+    internal static string GcuPayloadDetail => IsTongfangFamily ? BackendRouter.CurrentIdentity.GcuPayloadSource : "非同方机型，跳过 GCU 探测";
 
     /// <summary>本地控制端口是否可连（只探测，不发数据）。</summary>
-    internal static bool GcuControlPortReachable => GcuPayloadProbe.IsPortReachable("127.0.0.1", 13688);
+    internal static bool GcuControlPortReachable => IsTongfangFamily && GcuPayloadProbe.IsPortReachable("127.0.0.1", 13688);
 
     /// <summary>限充状态回读是否可读（通道探测用）。</summary>
     internal static bool ChargeLimitChannelReadable() => BatteryLimitWriter.TryReadState(out _, out _, out _, out _);
@@ -688,19 +885,33 @@ internal static class WpfBackend
     internal static void GpuDbSyncForVisualMode(int visualMode, string reason) => GpuDbControl.SyncForVisualMode(visualMode, reason);
 
     /// <summary>GCU 变体标识。</summary>
-    internal static string GcuVariant => GcuIdentity.Variant;
+    internal static string GcuVariant => IsTongfangFamily ? GcuIdentity.Variant : string.Empty;
 
     /// <summary>NUC 风扇表恢复默认。</summary>
     internal static bool NucFanRestoreDefault(out string detail) => NucFanTable.TryRestoreDefault(out detail);
 
     /// <summary>读 NUC Fn 锁状态。</summary>
-    internal static bool NucReadFnLock(out bool on) => NucQuickSwitches.TryReadFnLock(out on);
+    internal static bool ReadTongfangFnLock(out bool on) => TongfangEcQuickSwitches.TryReadFnLock(out on);
 
     /// <summary>同步 NUC 快捷开关。</summary>
-    internal static void NucSyncQuickSwitches(MechrevoHw? hw) => NucQuickSwitches.Sync(hw);
+    internal static void SyncTongfangQuickSwitches(MechrevoHw? hw) => TongfangEcQuickSwitches.Sync(hw);
 
-    /// <summary>静音狂暴的 WMI 子模式是否支持。</summary>
-    internal static bool TurboSubModeSupported() => TurboSubModeWmi.IsSupported();
+    /// <summary>静音狂暴的 WMI 子模式是否支持（界面会频繁问，做 30 秒软缓存，避免每次菜单都发 WMI）。</summary>
+    internal static bool TurboSubModeSupported()
+    {
+        long now = Environment.TickCount64;
+        if (now - Interlocked.Read(ref _turboSubModeCheckedAt) < 30000)
+        {
+            return _turboSubModeSupported;
+        }
+        bool supported = TurboSubModeWmi.IsSupported();
+        _turboSubModeSupported = supported;
+        Interlocked.Exchange(ref _turboSubModeCheckedAt, now);
+        return supported;
+    }
+
+    private static long _turboSubModeCheckedAt;
+    private static bool _turboSubModeSupported;
 
     /// <summary>UEFI 显卡复用变量是否存在。</summary>
     internal static bool UefiMuxVariablePresent => UefiGpuMux.HasMuxVariable;
@@ -749,6 +960,10 @@ internal static class WpfBackend
             if (curve != null)
             {
                 bld.SaveBaolongdaFanCurve(MechrevoHw.CurrentFanCurveModeId, curve.WithEnabled(false));
+            }
+            if (MechrevoHw.FanBoostActive || MechrevoHw.FanBoostReleasePending)
+            {
+                Logger.WriteError("[fan] 宝龙达退出：强冷交回确认=" + bld.ReleaseFanBoostForExit());
             }
             bld.RestoreBaolongdaFanFirmwareControl();
             Logger.WriteError("[fan] 宝龙达退出自定义档 ⇒ 曲线已停用并交回固件");
@@ -941,7 +1156,7 @@ internal static class WpfBackend
         try
         {
             MechrevoHw? hw = Hw;
-            return hw == null ? null : new WaterCoolerRoutingService(hw, Service);
+            return hw == null ? null : new WaterCoolerRoutingService(hw, Service, runCurve: false);
         }
         catch (Exception ex)
         {
@@ -1035,23 +1250,9 @@ internal static class WpfBackend
 
     internal static bool GcuTryEnableHotkeyNotify() => GcuEcExperimental.TryEnableHotkeyNotify();
 
-    /// <summary>读工厂 Turbo 的 PL1/PL2（EC 0x7A7/0x7A8 语义，单位 W）。</summary>
-    internal static bool TryReadTurboPl1Pl2(out int pl1, out int pl2)
-    {
-        pl1 = 0;
-        pl2 = 0;
-        if (!AcpiDriverEc.TryReadByte(1959, out byte pl1Raw)
-            || !AcpiDriverEc.TryReadByte(1960, out byte pl2Raw))
-        {
-            return false;
-        }
-        pl1 = pl1Raw;
-        pl2 = pl2Raw;
-        return true;
-    }
+    internal static bool TryReadTurboPl1Pl2(out int pl1, out int pl2) => NucPerformanceMode.TryReadTurboPl1Pl2(out pl1, out pl2);
 
-    /// <summary>读工厂 Turbo 的 PL4/fPPT 原始值（单位由 EcPl4Unit 决定）。</summary>
-    internal static bool TryReadTurboPl4(out byte raw) => AcpiDriverEc.TryReadByte(1961, out raw);
+    internal static bool TryReadTurboPl4(out byte raw) => NucPerformanceMode.TryReadTurboPl4(out raw);
 
     /// <summary>自定义功耗前先落模式字节；实现在硬件层。</summary>
     internal static bool TrySetCustomModeGate()
@@ -1087,6 +1288,14 @@ internal static class WpfBackend
     /// <summary>风扇曲线能力：门控优先，未声明回退旧判据。</summary>
     internal static bool ResolveFanCurveSupport(bool legacySupported) =>
         FeatureGate.ResolveSupportOrLegacy(FeatureId.FanCurve, Hw, legacySupported);
+
+    /// <summary>16 点曲线表可用（同方 EC 那套表）：门控优先，未声明回退本机风扇曲线能力。</summary>
+    internal static bool FanCurve16Supported()
+    {
+        MechrevoHw? hw = Hw;
+        bool legacy = hw != null && MechrevoLite.Mode.PerfModeBackend.CapabilitiesFrom(hw).SupportsFanCurve;
+        return ResolveFanCurveSupport(legacy);
+    }
 
 
     /// <summary>键盘灯能力：门控声明优先，未声明回退调用方给的旧判据。</summary>
@@ -1443,7 +1652,7 @@ internal static class WpfBackend
     /// <summary>当前后端硬件对象（后端桥 + 老程序集兜底），界面只当不透明句柄用。</summary>
     internal static MechrevoHw? HwOrProgram => Hw ?? MechrevoLite.Program.hw;
 
-    internal static bool IsGcuServiceInstalled => MechrevoHw.IsGcuServiceInstalled;
+    internal static bool IsGcuServiceInstalled => IsTongfangFamily && MechrevoHw.IsGcuServiceInstalled;
 
     /// <summary>键盘档位上限（宝龙达有效上限与常规 4 档的取舍由 Core 决定）。</summary>
     internal static int KeyboardBrightnessMax() => MechrevoHw.EffectiveKeyboardBrightnessMax();
@@ -1458,6 +1667,9 @@ internal static class WpfBackend
     internal static bool EcKbdIsWhite => GcuEcKeyboard.IsEcWhite;
 
     /// <summary>该机型是否显示风扇占空比（读不到的机型隐藏，不显示假 0%）。</summary>
+    /// <summary>启动阶段打点（转发给底层，界面层不直接引用硬件命名空间）。</summary>
+    internal static void MarkBoot(string tag) => MechrevoLite.Hardware.BootTrace.Mark(tag);
+
     internal static bool FanDutyVisible() => !MechrevoLite.Hardware.DeclarationRuntime.Flag("fanTelemetry", "hideDuty");
 
     /// <summary>该机型是否显示风扇转速。</summary>
@@ -1475,6 +1687,7 @@ internal static class WpfBackend
 
     /// <summary>亮度键由固件自管（声明 hotkey=0）：界面只显示真实档位，不回写 EC。</summary>
     internal static bool EcKbdHotkeyByFirmware => MechrevoLite.Hardware.EcKeyboardLight.HotkeyByFirmware;
+    internal static bool PerformanceKeyApNotifyDeclared => MechrevoLite.Hardware.DeclarationRuntime.Flag("hotkey", "apNotify");
 
     internal static bool EcKbdIsHid => GcuEcKeyboard.IsHid;
 
@@ -1483,6 +1696,87 @@ internal static class WpfBackend
     internal static bool EcKbdApplyWhite(bool on, int level) => GcuEcKeyboard.ApplyWhite(on, level);
 
     internal static bool NucKbdTryReadBrightness(out int level) => NucKeyboardLighting.TryReadBrightness(out level);
+
+    /// <summary>迎宾默认配色：红、橙、黄、绿、青、蓝、紫。</summary>
+    private static readonly (byte R, byte G, byte B)[] DefaultWelcomeColors =
+    {
+        (255, 0, 0), (255, 128, 0), (255, 255, 0), (0, 255, 0),
+        (0, 255, 255), (0, 0, 255), (255, 0, 255)
+    };
+
+    internal static (byte R, byte G, byte B)[] LoadWelcomeColors()
+    {
+        (byte R, byte G, byte B)[] result = new (byte R, byte G, byte B)[DefaultWelcomeColors.Length];
+        Array.Copy(DefaultWelcomeColors, result, DefaultWelcomeColors.Length);
+        string? saved = MechrevoLite.AppConfig.GetString("welcome_colors");
+        if (string.IsNullOrWhiteSpace(saved))
+        {
+            return result;
+        }
+        string[] parts = saved.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = 0; i < result.Length && i < parts.Length; i++)
+        {
+            if (parts[i].Length == 6
+                && int.TryParse(parts[i], System.Globalization.NumberStyles.HexNumber, null, out int rgb))
+            {
+                result[i] = ((byte)((rgb >> 16) & 0xFF), (byte)((rgb >> 8) & 0xFF), (byte)(rgb & 0xFF));
+            }
+        }
+        return result;
+    }
+
+    internal static void SaveWelcomeColors((byte R, byte G, byte B)[] colors)
+    {
+        string joined = string.Join(",", colors.Select(c => $"{c.R:X2}{c.G:X2}{c.B:X2}"));
+        MechrevoLite.AppConfig.Set("welcome_colors", joined);
+        MechrevoLite.AppConfig.Flush();
+    }
+
+    /// <summary>把迎宾写进固件：关机后上电由键盘自己播放。</summary>
+    internal static async Task<bool> WriteFirmwareWelcomeAsync(byte effect, byte speed, byte light, byte direction, (byte R, byte G, byte B)[] slots)
+    {
+        KeyboardRgb? keyboard = rgb;
+        bool resumePreviousMode = !LightingStartupRestore.HasExplicitKeyboardPowerIntent();
+        bool written = await Task.Run(() => keyboard != null && ReferenceEquals(keyboard, rgb)
+            && keyboard.WriteFirmwareWelcome(effect, speed, light, direction, slots, resumePreviousMode)).ConfigureAwait(false);
+        if (written)
+        {
+            await RestoreKeyboardAfterFirmwareWelcomeAsync("写入").ConfigureAwait(false);
+        }
+        return written;
+    }
+
+    internal static async Task<bool> ClearFirmwareWelcomeAsync()
+    {
+        KeyboardRgb? keyboard = rgb;
+        bool resumePreviousMode = !LightingStartupRestore.HasExplicitKeyboardPowerIntent();
+        bool cleared = await Task.Run(() => keyboard != null && ReferenceEquals(keyboard, rgb)
+            && keyboard.ClearFirmwareWelcome(resumePreviousMode)).ConfigureAwait(false);
+        if (cleared)
+        {
+            await RestoreKeyboardAfterFirmwareWelcomeAsync("清除").ConfigureAwait(false);
+        }
+        return cleared;
+    }
+
+    private static async Task RestoreKeyboardAfterFirmwareWelcomeAsync(string operation)
+    {
+        try
+        {
+            MechrevoHw? hw = Hw;
+            if (hw == null)
+            {
+                Logger.WriteError($"[firmware-welcome] {operation}后跳过键盘记忆恢复（后端尚未就绪）");
+                return;
+            }
+            Logger.WriteLine($"[firmware-welcome] {operation}成功，按 Keyboard/Ctrl 保存记忆恢复键盘电源和灯效");
+            await LightingStartupRestore.RestoreKeyboardAfterFirmwareWelcomeAsync(hw).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteError($"[firmware-welcome] {operation}后恢复键盘灯失败：{ex.GetType().Name} {ex.Message}");
+        }
+    }
 
     /// <summary>触发官方迎宾灯效（仅 GCU 键盘支持，无服务时返回 false）。</summary>
     internal static Task<bool> TriggerWelcomeAsync(string trigger)
@@ -1672,4 +1966,3 @@ internal static class WpfBackend
     internal static Task<int> PawnIoInstallAsync() => MechrevoLite.Hardware.PawnIOInstaller.RunInstallerAsync();
 
 }
-

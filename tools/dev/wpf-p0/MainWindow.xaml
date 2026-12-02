@@ -170,7 +170,7 @@
                             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE8A7;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" /><TextBlock Text="{x:Static loc:WpfStrings.MainWindow_Text_4}" VerticalAlignment="Center" /></StackPanel>
                         </Button>
                         <Button x:Name="NavDockUpdate" Tag="检查更新" Style="{StaticResource NavButton}" Click="WideDock_Click">
-                            <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" /><TextBlock Text="{x:Static loc:WpfStrings.CheckUpdateButton_Content}" VerticalAlignment="Center" /></StackPanel>
+                            <Grid><StackPanel Orientation="Horizontal"><TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" /><TextBlock Text="{x:Static loc:WpfStrings.CheckUpdateButton_Content}" VerticalAlignment="Center" /></StackPanel><Ellipse x:Name="NavUpdateDot" Width="8" Height="8" Fill="#EF4444" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,2,12,0" Visibility="Collapsed" /></Grid>
                         </Button>
                         <Button x:Name="NavDockSettings" Tag="设置" Style="{StaticResource NavButton}" Click="WideDock_Click">
                             <StackPanel Orientation="Horizontal"><TextBlock Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="14" VerticalAlignment="Center" Margin="0,0,10,0" /><TextBlock Text="{x:Static loc:WpfStrings.InlineOverlayTitle_Text}" VerticalAlignment="Center" /></StackPanel>

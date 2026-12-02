@@ -26,15 +26,23 @@ internal sealed class WaterCoolerRoutingService : IDisposable
     private int _manualDisconnect;
     private int _reconnectQueued;
     private Timer? _curveTimer;
-    private int _curveBusy;
-    private int _lastCurveDuty = -1;
-    private int _lastCurvePumpProfile = -2;
+    private readonly SemaphoreSlim _curveGate = new(1, 1);
+    private CurveOutput _curveOutput = new();
 
-    internal WaterCoolerRoutingService(MechrevoHw? hw, MechrevoService? service)
+    private sealed class CurveOutput
+    {
+        public int FanDuty = -1;
+        public WaterCoolerBle.PumpMode? PumpMode;
+    }
+
+    internal WaterCoolerRoutingService(MechrevoHw? hw, MechrevoService? service, bool runCurve = true)
     {
         _hw = hw;
         _service = service;
-        _curveTimer = new Timer(_ => CurveTick(), null, 2000, 2000);
+        if (runCurve)
+        {
+            _curveTimer = new Timer(_ => CurveTick(), null, 2000, 2000);
+        }
     }
 
     internal bool CurveEnabled => MechrevoLite.AppConfig.Is(WaterCoolerCurve.EnabledKey)
@@ -43,55 +51,54 @@ internal sealed class WaterCoolerRoutingService : IDisposable
 
     internal IReadOnlyList<WaterCoolerCurvePoint> CurvePoints => WaterCoolerCurve.Load();
 
-    internal Task<bool> SetCurveAsync(IReadOnlyList<WaterCoolerCurvePoint> points, int? pumpStart = null, int? pumpTurbo = null)
+    internal async Task<bool> SetCurveAsync(IReadOnlyList<WaterCoolerCurvePoint> points, int? pumpStart = null, int? pumpTurbo = null)
     {
-        if (!IsBleRoute || _ble?.IsConnected != true || points == null || points.Count < 2)
+        await _curveGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return Task.FromResult(false);
+            if (!IsBleRoute || _ble?.IsConnected != true || points == null || points.Count < 2)
+            {
+                return false;
+            }
+            if (pumpStart.HasValue)
+            {
+                WaterCoolerCurve.PumpStartTemp = Math.Clamp(pumpStart.Value, 30, 95);
+            }
+            if (pumpTurbo.HasValue)
+            {
+                int start = WaterCoolerCurve.PumpStartTemp;
+                WaterCoolerCurve.PumpTurboTemp = Math.Max(start + 5, Math.Clamp(pumpTurbo.Value, 35, 100));
+            }
+            WaterCoolerCurve.Save(points);
+            AppConfig.Set(WaterCoolerCurve.EnabledKey, 1);
+            AppConfig.Flush();
+            ResetCurveOutput();
+            return await ApplyCurveAsync().ConfigureAwait(false);
         }
-        if (pumpStart.HasValue)
+        finally
         {
-            WaterCoolerCurve.PumpStartTemp = Math.Clamp(pumpStart.Value, 30, 95);
+            _curveGate.Release();
         }
-        if (pumpTurbo.HasValue)
-        {
-            int start = WaterCoolerCurve.PumpStartTemp;
-            WaterCoolerCurve.PumpTurboTemp = Math.Max(start + 5, Math.Clamp(pumpTurbo.Value, 35, 100));
-        }
-        WaterCoolerCurve.Save(points);
-        MechrevoLite.AppConfig.Set(WaterCoolerCurve.EnabledKey, 1);
-        MechrevoLite.AppConfig.Flush();
-        _lastCurveDuty = -1;
-        _lastCurvePumpProfile = -2;
-        return ApplyCurveNowAsync();
     }
 
-    internal void DisableCurve()
+    private void DisableCurve()
     {
-        MechrevoLite.AppConfig.Set(WaterCoolerCurve.EnabledKey, 0);
-        MechrevoLite.AppConfig.Flush();
-        _lastCurveDuty = -1;
+        AppConfig.Set(WaterCoolerCurve.EnabledKey, 0);
+        AppConfig.Flush();
+        ResetCurveOutput();
     }
+
+    private void ResetCurveOutput() => Volatile.Write(ref _curveOutput, new CurveOutput());
 
     private async void CurveTick()
     {
-        if (!CurveEnabled || Interlocked.Exchange(ref _curveBusy, 1) != 0 || _ble?.IsConnected != true)
+        if (!CurveEnabled || !_curveGate.Wait(0))
         {
             return;
         }
         try
         {
-            int temp = CurrentTemperature();
-            int duty = WaterCoolerCurve.Evaluate(CurvePoints, temp);
-            if (duty != _lastCurveDuty)
-            {
-                if (await _ble.WriteFan(duty).ConfigureAwait(false))
-                {
-                    _lastCurveDuty = duty;
-                    Logger.WriteLine($"[water-curve] temp={temp}°C fan={duty}%");
-                }
-            }
-            await ApplyCurvePumpAsync(temp).ConfigureAwait(false);
+            await ApplyCurveAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -99,54 +106,56 @@ internal sealed class WaterCoolerRoutingService : IDisposable
         }
         finally
         {
-            Interlocked.Exchange(ref _curveBusy, 0);
+            _curveGate.Release();
         }
     }
 
-    private async Task<bool> ApplyCurveNowAsync()
+    private async Task<bool> ApplyCurveAsync()
     {
-        if (_ble?.IsConnected != true)
+        WaterCoolerBle? ble = _ble;
+        CurveOutput output = Volatile.Read(ref _curveOutput);
+        if (ble == null || !CurveEnabled)
         {
             return false;
         }
         int temp = CurrentTemperature();
         int duty = WaterCoolerCurve.Evaluate(CurvePoints, temp);
-        bool fanOk = await _ble.WriteFan(duty).ConfigureAwait(false);
-        if (fanOk)
+        bool fanOk = output.FanDuty == duty;
+        if (!fanOk && await ble.WriteFan(duty).ConfigureAwait(false))
         {
-            _lastCurveDuty = duty;
+            fanOk = true;
+            output.FanDuty = duty;
+            Logger.WriteLine($"[water-curve] temp={temp}°C fan={duty}%");
         }
-        await ApplyCurvePumpAsync(temp).ConfigureAwait(false);
+        if (!CurveEnabled || !ReferenceEquals(output, Volatile.Read(ref _curveOutput)))
+        {
+            return false;
+        }
+        if (SelectCurvePumpMode(temp, WaterCoolerCurve.PumpStartTemp, WaterCoolerCurve.PumpTurboTemp)
+            is WaterCoolerBle.PumpMode mode && mode != output.PumpMode)
+        {
+            if (!await ble.WritePumpAsync(mode).ConfigureAwait(false))
+            {
+                return false;
+            }
+            output.PumpMode = mode;
+            Logger.WriteLine($"[water-curve] temp={temp}°C pump={mode}");
+        }
         return fanOk;
     }
 
-    private async Task ApplyCurvePumpAsync(int temperatureC)
+    private static WaterCoolerBle.PumpMode? SelectCurvePumpMode(int temp, int start, int turbo)
     {
-        if (_ble?.IsConnected != true)
+        // 无有效温度时保持当前泵档，防止误判为低温而停泵。
+        if (!LiquidCoolingAutoPolicy.TemperatureUsable(temp))
         {
-            return;
+            return null;
         }
-        int start = WaterCoolerCurve.PumpStartTemp;
-        int turbo = Math.Max(start + 5, WaterCoolerCurve.PumpTurboTemp);
-        int profile = temperatureC < start ? -1 : (temperatureC >= turbo ? 2 : 0);
-        if (profile == _lastCurvePumpProfile)
+        if (temp < start)
         {
-            return;
+            return WaterCoolerBle.PumpMode.Off;
         }
-        if (profile < 0)
-        {
-            if (await _ble.WritePump(0, 0).ConfigureAwait(false))
-            {
-                _lastCurvePumpProfile = -1;
-            }
-            return;
-        }
-        (int duty, byte voltage) = WaterCoolerBle.PumpSetting(profile);
-        if (await _ble.WritePump(duty, voltage).ConfigureAwait(false))
-        {
-            _lastCurvePumpProfile = profile;
-            Logger.WriteLine($"[water-curve] temp={temperatureC}°C pump={profile} ({duty}%, v={voltage})");
-        }
+        return temp >= Math.Max(start + 5, turbo) ? WaterCoolerBle.PumpMode.Turbo : WaterCoolerBle.PumpMode.Cruise;
     }
 
     private int CurrentTemperature()
@@ -161,7 +170,25 @@ internal sealed class WaterCoolerRoutingService : IDisposable
         }
     }
 
-    internal LiquidCoolingControlRoute Route { get; private set; }
+    private volatile LiquidCoolingControlRoute _route;
+
+    private bool GcuCanControl => _service != null && _hw is { IsGcuConnected: true, LcGcuControllable: true }
+        && _hw.IsLcStatusFresh(TimeSpan.FromSeconds(15));
+
+    internal LiquidCoolingControlRoute Route
+    {
+        get => SelectRoute(_route, _ble?.IsConnected == true, GcuCanControl, Volatile.Read(ref _disposed) != 0);
+        private set => _route = value;
+    }
+
+    internal static LiquidCoolingControlRoute SelectRoute(LiquidCoolingControlRoute fallback, bool directConnected, bool gcuCanControl, bool disposed)
+    {
+        if (disposed) return LiquidCoolingControlRoute.None;
+        if (directConnected) return LiquidCoolingControlRoute.DirectBle;
+        if (gcuCanControl) return LiquidCoolingControlRoute.Gcu;
+        return fallback is LiquidCoolingControlRoute.BluetoothObserved or LiquidCoolingControlRoute.DirectBle
+            ? LiquidCoolingControlRoute.BluetoothObserved : LiquidCoolingControlRoute.None;
+    }
 
     internal bool IsGcuRoute => Route == LiquidCoolingControlRoute.Gcu;
 
@@ -269,13 +296,10 @@ internal sealed class WaterCoolerRoutingService : IDisposable
         }
         try
         {
-            // 与旧版 GetLiquidCoolingRoute 对齐：GCU 必须“可控制且状态新鲜”，
-            // 单看 SupportsLiquidCooling / LcReportedConnected 都不够。
-            bool gcuControllable = _hw?.LcGcuControllable == true
-                && _hw.IsLcStatusFresh(TimeSpan.FromSeconds(15));
             _ble = new WaterCoolerBle();
             _ble.ConnectionChanged += connected =>
             {
+                ResetCurveOutput();
                 if (connected && _ble?.IsConnected == true)
                 {
                     Route = LiquidCoolingControlRoute.DirectBle;
@@ -323,11 +347,6 @@ internal sealed class WaterCoolerRoutingService : IDisposable
                 Route = LiquidCoolingControlRoute.BluetoothObserved;
                 return;
             }
-            if (gcuControllable)
-            {
-                Route = LiquidCoolingControlRoute.Gcu;
-                return;
-            }
             // GCU 没报水冷、但机型支持水冷：给 BLE 一次自动连接/扫描机会。
             // 已配对设备会先走 PnP 快速连接；没有配对时才进入广播扫描。
             if (_hw?.SupportsLiquidCooling == true)
@@ -351,7 +370,7 @@ internal sealed class WaterCoolerRoutingService : IDisposable
 
     private void ScheduleReconnect()
     {
-        if (_ble?.HasSavedDevice != true
+        if (GcuCanControl || _ble?.HasSavedDevice != true
             || Volatile.Read(ref _manualDisconnect) != 0
             || Volatile.Read(ref _disposed) != 0
             || Interlocked.Exchange(ref _reconnectQueued, 1) != 0)
@@ -380,12 +399,13 @@ internal sealed class WaterCoolerRoutingService : IDisposable
     private async Task ConnectSavedAsync()
     {
         Volatile.Write(ref _manualDisconnect, 0);
-        if (_ble == null || Interlocked.Exchange(ref _connecting, 1) != 0 || Volatile.Read(in _disposed) != 0)
+        if (_ble == null || GcuCanControl || Volatile.Read(ref _disposed) != 0 || Interlocked.Exchange(ref _connecting, 1) != 0)
         {
             return;
         }
         try
         {
+            if (GcuCanControl) return;
             bool ok = await _ble.AutoConnectAsync().ConfigureAwait(false);
             Route = ok && _ble.IsConnected
                 ? LiquidCoolingControlRoute.DirectBle
@@ -498,11 +518,17 @@ internal sealed class WaterCoolerRoutingService : IDisposable
                 ? await _service.SwitchLcFanAuto().ConfigureAwait(false)
                 : await _service.SwitchLcPump(profile).ConfigureAwait(false);
         }
-        if (IsBleRoute && _ble != null)
+        await _curveGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return await _ble.ApplyPumpProfileAsync(profile, Temperature()).ConfigureAwait(false);
+            WaterCoolerBle? ble = _ble;
+            return IsBleRoute && ble != null && !CurveEnabled
+                && await ble.ApplyPumpProfileAsync(profile, Temperature()).ConfigureAwait(false);
         }
-        return false;
+        finally
+        {
+            _curveGate.Release();
+        }
     }
 
     internal async Task<bool> SetFanAsync(int profile)
@@ -517,12 +543,12 @@ internal sealed class WaterCoolerRoutingService : IDisposable
 
     private async Task<bool> SetFanCoreAsync(int profile)
     {
-        if (profile >= 0)
-        {
-            DisableCurve();
-        }
         if (IsGcuRoute)
         {
+            if (profile >= 0)
+            {
+                DisableCurve();
+            }
             if (_service == null)
             {
                 return false;
@@ -531,11 +557,53 @@ internal sealed class WaterCoolerRoutingService : IDisposable
                 ? await _service.SwitchLcFanAuto().ConfigureAwait(false)
                 : await _service.SwitchLcFan(profile).ConfigureAwait(false);
         }
-        if (IsBleRoute && _ble != null)
+
+        await _curveGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return await _ble.ApplyFanProfileAsync(profile, Temperature()).ConfigureAwait(false);
+            WaterCoolerBle? ble = _ble;
+            if (!IsBleRoute || ble == null)
+            {
+                return false;
+            }
+            if (profile < -1 || profile > 4)
+            {
+                return false;
+            }
+            int temp = Temperature();
+            bool leavingCurve = CurveEnabled;
+            if (leavingCurve && profile == WaterCoolerBle.ProfileAutomatic && !LiquidCoolingAutoPolicy.TemperatureUsable(temp))
+            {
+                return false;
+            }
+            if (leavingCurve)
+            {
+                ResetCurveOutput();
+                int pump = ble.SavedPumpProfile;
+                if (pump == WaterCoolerBle.ProfileUnset
+                    || (pump < 0 && !LiquidCoolingAutoPolicy.TemperatureUsable(temp)))
+                {
+                    pump = WaterCoolerBle.PumpCruiseProfile;
+                }
+                if (!await ble.ApplyPumpProfileAsync(pump, temp, persist: false).ConfigureAwait(false))
+                {
+                    return false;
+                }
+            }
+            if (!await ble.ApplyFanProfileAsync(profile, temp).ConfigureAwait(false))
+            {
+                return false;
+            }
+            if (leavingCurve)
+            {
+                DisableCurve();
+            }
+            return true;
         }
-        return false;
+        finally
+        {
+            _curveGate.Release();
+        }
     }
 
     internal bool SupportsLight => IsGcuRoute

@@ -103,7 +103,7 @@ internal sealed class PerfModeService
 	public IReadOnlyList<PerfModeDefinition> Modes => _modes ?? (_modes = PerfModeStore.Load());
 
 	/// <summary>丢弃缓存、从存储重新读取全部档位（用于切档后强制刷新界面）。</summary>
-	internal void ReloadModesFromStore()
+	public void ReloadModesFromStore()
 	{
 		_modes = PerfModeStore.Load();
 	}
@@ -1654,7 +1654,7 @@ internal sealed class PerfModeService
 		string backendName = _hw == null
 			? "未知后端"
 			: _hw.SmuCustomApu
-				? (_hw.WujieSmuApu ? "无界 APU" : "星耀 AMD")
+				? (_hw.WujieSmuApu ? "无界 APU" : (_hw.T14AmdSmuApu ? "T14 模具" : "星耀 AMD"))
 				: (_hw.UsesBaolongda ? "宝龙达" : "同方 GCU");
 		string activateLog = "[perfmode] " + backendName + "：选自定义档 ⇒ 本机配置激活（ActiveModeId=" + previousActive + " → " + mode.Id + "（已落盘 perf_active）· 不发固件档命令）";
 		if (Logger.TryMarkChanged("wujie-local-profile-active", activateLog))
@@ -1808,10 +1808,10 @@ internal sealed class PerfModeService
 				Logger.WriteLine("[perfmode] 启动档位对账：复查已一致（" + confirmId + "，路由=" + route + "）⇒ 不重放");
 				return;
 			}
-			Logger.WriteError("[perfmode] 启动档位对账：回读=" + confirmId + " 记忆=" + mode.Id + "（路由=" + route + "）⇒ 按记忆重放");
+			Logger.WriteLine("[perfmode] 启动档位对账：回读=" + confirmId + " 记忆=" + mode.Id + "（路由=" + route + "）⇒ 按记忆重放");
 			PerfApplyOutcome outcome = await ActivateAsync(mode.Id, "启动档位对账", forceParameters: false).ConfigureAwait(false);
 			string afterId = ResolveCurrentModeId(hw) ?? "";
-			Logger.WriteError("[perfmode] 启动档位对账：重放=" + (outcome != null && outcome.ModeSwitched) + " · 回读=" + afterId + "（路由=" + route + "）");
+			Logger.WriteLine("[perfmode] 启动档位对账：重放=" + (outcome != null && outcome.ModeSwitched) + " · 回读=" + afterId + "（路由=" + route + "）");
 		}
 		catch (Exception ex)
 		{
@@ -2225,7 +2225,7 @@ internal sealed class PerfModeService
 	// （本机：「恢复出厂设置」不生效 · 30/40 系宝龙达）
 	private bool ResetBaolongdaCustomLocally(MechrevoHw hw)
 	{
-		bool is30 = hw.IsBaolongda30Series;
+		bool is30 = hw.IsBaolongda30Series || MechrevoLite.Hardware.CustomModeRoute.DeclaredSmu;
 		bool powerLimitReleased = false;
 		bool powerLimitConfirmed = false;
 		if (!is30)

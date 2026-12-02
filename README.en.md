@@ -13,7 +13,7 @@ The main window comes in two layouts, **compact** and **wide**, with the same co
 - Both support collapsible sections, hotkeys, the hardware overlay and tray actions.
 
 <p>
-<img src="docs/images/1-dashboard-mini-20261028.png" width="330" alt="Compact window">
+<img src="docs/images/1-dashboard-mini.png" width="330" alt="Compact window">
 <img src="docs/images/1-dashboard-wide.png" width="760" alt="Wide dashboard">
 </p>
 
@@ -29,10 +29,6 @@ The UI is not limited to a fixed light/dark pair:
 - **Wide-only background** so the wide layout can use a different image.
 
 <img src="docs/images/settings-appearance.png" width="380" alt="Appearance settings">
-
-<img src="docs/images/mini-background.png" width="460" alt="Custom background example">
-
-<img src="docs/images/wide-background-20261028.png" width="760" alt="Wide custom wallpaper example">
 
 ## Source
 
@@ -146,9 +142,7 @@ The extra switches section holds 22 toggles in three subgroups; the header shows
 - **Keyboard & hotkeys**: Win key lock, Fn lock, Copilot key lock, OSD hints.
 - **Power & system**: USB charging, power-on auto start, high performance power, fan boost, deep sleep, game whitelist, advanced CPU performance, taskbar auto-hide, transparency effects, dark theme, screen off (no sleep), launch at login.
 
-| Extra switches: input devices and keyboard hotkeys | Extra switches: power and system |
-|---|---|
-| <img src="docs/images/8-more-switches-1.png" width="390" alt="Extra switches: input devices and keyboard hotkeys"> | <img src="docs/images/8-more-switches-2.png" width="390" alt="Extra switches: power and system"> |
+<img src="docs/images/8-more-switches-1.png" width="520" alt="Extra switches">
 
 
 

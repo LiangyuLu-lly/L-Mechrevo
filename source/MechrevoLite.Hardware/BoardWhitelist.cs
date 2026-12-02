@@ -62,6 +62,31 @@ internal static class BoardWhitelist
 		}
 		return false;
 	}
+
+	/// <summary>
+	/// 宝龙达 T14 模具判据：板号/型号以 <c>T140</c> / <c>T141</c> 开头，或型号带 <c>WUJIE14 PRO</c>。
+	/// <para>⚠️ ⛔ 不能按 <c>WUJIE14</c> 泛匹配：无界 14X/15X 的板号同样以 WUJIE14 开头，
+	/// 泛匹配会把它们认成 T14，进而关掉它们自己的 SMU 自定义与 EC 写入通道。</para>
+	/// <para>与 MRID6 白名单分开判定：T14 是同协议的另一支模具，板号与 MRID6 完全不同，
+	/// 相互不覆盖（MRID6 判据不许放宽，否则会误伤同方）。</para>
+	/// </summary>
+	internal static bool MatchesT14(string boardOrModel)
+	{
+		string text = (boardOrModel ?? string.Empty).Trim();
+		if (text.Length == 0)
+		{
+			return false;
+		}
+		// 空格与下划线都去掉再比：T140_PHX / T140 PHX / T140PHX 是同一块板。
+		string compact = text.Replace(" ", string.Empty).Replace("_", string.Empty).ToUpperInvariant();
+		if (compact.StartsWith("T140") || compact.StartsWith("T141"))
+		{
+			return true;
+		}
+		// 无界 14 Pro 宝龙达板的型号字样；无界 14X/15X 不带 PRO，不会被这条命中。
+		return compact.Contains("WUJIE14PRO");
+	}
+
 	// <summary> （本机：宝龙达被判成同方）： 板号取证结果（四来源 + 最终采用值/来源）</summary>
 	internal readonly record struct BoardProductEvidence(string RegBaseBoard, string WmiBaseBoard, string RegSystemProduct, string WmiModel, string Product, string Source);
 

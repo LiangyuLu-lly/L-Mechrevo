@@ -75,7 +75,7 @@ internal static class EcPortIo
 	private static PawnIOWrapper _pawn;
 
 	private static bool _loadAttempted;
-
+	private static bool _deviceWasMissing;
 
 	private static string _loadFailure = "";
 
@@ -1179,19 +1179,45 @@ internal static class EcPortIo
 		return port == PortData || port == PortStatus;
 	}
 
+	internal static bool TryPrepareBatteryAccess(out string detail)
+	{
+		lock (Gate)
+		{
+			if (_poisoned)
+			{
+				detail = "EC 通道已停用：" + _poisonReason;
+				return false;
+			}
+			// 进入限充操作时允许重新连接此前尚未出现的设备。
+			bool retrying = _deviceWasMissing;
+			if (!EnsureModule(retryMissingDevice: true))
+			{
+				detail = _loadFailure;
+				return false;
+			}
+			detail = "LpcACPIEC 模块已就绪";
+			if (retrying)
+			{
+				Logger.WriteLine("[battery-ec] PawnIO 已重新连接，LpcACPIEC 模块已装载");
+			}
+			return true;
+		}
+	}
+
 	// ── 模块惰性装载 ──
 
-	private static bool EnsureModule()
+	private static bool EnsureModule(bool retryMissingDevice = false)
 	{
 		if (_pawn != null && _pawn.IsModuleLoaded)
 		{
 			return true;
 		}
-		if (_loadAttempted)
+		if (_loadAttempted && !(retryMissingDevice && _deviceWasMissing))
 		{
 			return false;
 		}
 		_loadAttempted = true;
+		_deviceWasMissing = false;
 		PawnIOWrapper pawn = null;
 		try
 		{
@@ -1199,6 +1225,7 @@ internal static class EcPortIo
 			PawnIOWrapper.ConnectResult connect = pawn.Connect();
 			if (connect != PawnIOWrapper.ConnectResult.OK)
 			{
+				_deviceWasMissing = connect == PawnIOWrapper.ConnectResult.NotInstalled;
 				_loadFailure = connect switch
 				{
 					PawnIOWrapper.ConnectResult.NotInstalled => "PawnIO 驱动未安装（Win32 error 2/3）",
@@ -1211,7 +1238,7 @@ internal static class EcPortIo
 			byte[] moduleData = LoadModuleResource();
 			if (moduleData == null || moduleData.Length == 0)
 			{
-				_loadFailure = "内嵌资源 " + ModuleResourceName + " 缺失或为空";
+				_loadFailure = "PawnIO 模块文件 " + ModuleResourceName + " 缺失或为空";
 				pawn.Dispose();
 				return false;
 			}
@@ -1222,6 +1249,7 @@ internal static class EcPortIo
 				return false;
 			}
 			_pawn = pawn;
+			_loadFailure = "";
 			return true;
 		}
 		catch (Exception ex)

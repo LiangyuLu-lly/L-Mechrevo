@@ -87,9 +87,9 @@ internal static class DiagnosticBaolongdaInfo
 			+ " · Model=" + Shown(evidence.WmiModel));
 		sb.AppendLine("最终采用板号 = " + (board.Length == 0 ? "（读不到）" : board) + " · 命中来源 = " + (evidence.Source.Length == 0 ? "(无)" : evidence.Source));
 		string note = hit
-			? "板号「" + board + "」⭐ 命中宝龙达白名单 ✅（来源=" + evidence.Source + "）"
-			: "板号「" + board + "」（来源=" + evidence.Source + "）⛔ 不在宝龙达白名单 ⇒ 按同方/GCU 处理 ✅";
-		sb.AppendLine("白名单判定 = " + (hit ? "✅ 命中 ⇒ 本机可认作宝龙达" : "⛔ 未命中 ⇒ 本机按同方/GCU 处理"));
+			? "板号「" + board + "」⭐ 命中宝龙达 MRID6 白名单 ✅（来源=" + evidence.Source + "）"
+			: "板号「" + board + "」（来源=" + evidence.Source + "）⛔ 不在宝龙达 MRID6 白名单 ⇒ 按同方/GCU 处理 ✅";
+		sb.AppendLine("白名单判定 = " + (hit ? "✅ 命中 ⇒ 本机可认作宝龙达 MRID6 系列" : "⛔ 未命中 ⇒ 本机按同方/GCU 处理"));
 		sb.AppendLine("判定说明 = " + note);
 		sb.AppendLine("⭐ 判据依据：⭐ 宝龙达板号为 `MRID6`（⭐ 裸板号 · 2026-10-17 真机：蛟龙16 · 6800H＋3070Ti）、"
 			+ "`MRID6-23`（⭐ 40 系 · 蛟龙16Pro · 真机证实）、`MRID6-*`（⭐ 后续变体）；"
@@ -409,6 +409,43 @@ internal static class DiagnosticBaolongdaInfo
 				}
 			}
 			sb.AppendLine("实例数 = " + instances);
+        try
+        {
+            // 只读元数据：打印方法名与入参/出参类型，用来判断 GetSetULong 是否承载“单个打包值”的信箱命令字。
+            using (ManagementClass wmiClass = new ManagementClass("root\\WMI", "AcpiTest_MULong", null))
+            {
+                sb.AppendLine("方法签名（只读元数据 · 未调用任何方法）：");
+                foreach (MethodData method in wmiClass.Methods)
+                {
+                    var inText = new System.Text.StringBuilder();
+                    if (method.InParameters != null)
+                    {
+                        foreach (PropertyData p in method.InParameters.Properties)
+                        {
+                            if (inText.Length > 0) { inText.Append(", "); }
+                            inText.Append(p.Name).Append(':').Append(p.Type);
+                        }
+                    }
+                    var outText = new System.Text.StringBuilder();
+                    if (method.OutParameters != null)
+                    {
+                        foreach (PropertyData p in method.OutParameters.Properties)
+                        {
+                            if (outText.Length > 0) { outText.Append(", "); }
+                            outText.Append(p.Name).Append(':').Append(p.Type);
+                        }
+                    }
+                    sb.AppendLine("  · " + method.Name + " (" + inText + ") → (" + outText + ")");
+                }
+                sb.AppendLine("逐条判读：");
+                sb.AppendLine("  · 入参是单个 uint64 ⇒ 可能承载「功能号+地址+值」打包命令字（信箱），需按协议验证");
+                sb.AppendLine("  · 验证判据：读 0x0740 应回 0x1A；读 0x087F 得到存储上限（本次只读元数据，未执行）");
+            }
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine("方法签名读取失败 = " + ex.Message);
+        }
 			if (instances == 0)
 			{
 				sb.AppendLine("结论 = ⛔ **不可用**：类定义在、但**实例数为 0** ⚠️");
@@ -912,7 +949,7 @@ internal static class DiagnosticBaolongdaInfo
 		BaolongdaWmi wmi = ResolveWmi();
 		if (wmi == null)
 		{
-			sb.AppendLine("⚠️ 当前**没有可用的宝龙达接口**（⭐ 本机不是宝龙达，⭐ 或后端没接上 ✅）");
+			sb.AppendLine("⚠️ 当前**没有可用的宝龙达接口**（⭐ 本机不是宝龙达 MRID6 系列，⭐ 或后端没接上 ✅）");
 			sb.AppendLine("   ⇒ ⭐ 本节无数据 ✅（⭐ 这是**正常**结果，⛔ 不是错误 ✅）");
 			return;
 		}
@@ -1209,9 +1246,23 @@ internal static class DiagnosticBaolongdaInfo
 					sb.AppendLine("曲线状态：读不到（" + ex.GetType().Name + "）");
 				}
 			}
-			sb.AppendLine("厂商 EC 通道：" + (MechrevoLite.Hardware.BaolongdaVendorEc.IsReady ? "已就绪（0x2E/0x2F）" : "未加载（只读，不在此处创建服务）"));
+			// 未就绪就主动加载厂商驱动（内嵌，按需释放 + 注册服务）；失败如实报原因。
+			bool vendorReady = false;
+			string vendorDetail = "未尝试（非宝龙达机型）";
+			if (hw?.UsesBaolongda == true)
+			{
+				vendorReady = MechrevoLite.Hardware.BaolongdaVendorEc.EnsureReady();
+				vendorDetail = vendorReady
+					? "已就绪（0x2E/0x2F · 服务=" + MechrevoLite.Hardware.BaolongdaVendorEc.LoadedServiceName + "）"
+					: "加载失败（" + MechrevoLite.Hardware.BaolongdaVendorEc.LastFailureDetail + "）";
+			}
+			sb.AppendLine("厂商 EC 通道：" + vendorDetail);
+			if (hw?.UsesBaolongda == true && string.Equals(BoardWhitelist.ReadBoardProduct(), "MRID6-23", StringComparison.OrdinalIgnoreCase))
+			{
+				sb.AppendLine("厂商通道限充状态（只读）：" + BaolongdaVendorEc.DescribeBatteryStateForDiagnostics());
+			}
 			sb.AppendLine("强冷状态：FanBoostActive = " + MechrevoHw.FanBoostActive
-				+ "（⚠️ 上次确认结果未持久化 ⇒ 本节只报 Active）");
+				+ " · 强冷交回待确认=" + MechrevoHw.FanBoostReleasePending);
 
 			sw.Stop();
 			sb.AppendLine("本节耗时 = " + sw.ElapsedMilliseconds + " ms（⭐ 固定 8 个 EC 地址，单次读有通道超时保护）");

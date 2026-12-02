@@ -13,7 +13,7 @@ L-Mechrevo 是一个适配机械革命等多机型的开源控制台。集成多
 - 两种形态都支持折叠分组、快捷键、悬浮窗和托盘操作。
 
 <p>
-<img src="docs/images/1-dashboard-mini-20261028.png" width="330" alt="迷你窗">
+<img src="docs/images/1-dashboard-mini.png" width="330" alt="迷你窗">
 <img src="docs/images/1-dashboard-wide.png" width="760" alt="宽屏主页">
 </p>
 
@@ -162,9 +162,7 @@ dotnet build tools\dev\wpf-p0\WpfP0.csproj -c Release
 - **键盘与热键**：Win键锁、Fn键锁、Copilot键锁、OSD提示。
 - **电源与系统**：USB充电、来电自启、高性能电源、风扇增强、深度睡眠、游戏白名单、CPU高级性能、任务栏自动隐藏、透明效果、深色主题、息屏（不睡眠）、开机自启动。
 
-| 更多开关：输入设备与键盘热键 | 更多开关：电源与系统 |
-|---|---|
-| <img src="docs/images/8-more-switches-1.png" width="390" alt="更多开关：输入设备与键盘热键"> | <img src="docs/images/8-more-switches-2.png" width="390" alt="更多开关：电源与系统"> |
+<img src="docs/images/8-more-switches-1.png" width="520" alt="更多开关">
 
 
 

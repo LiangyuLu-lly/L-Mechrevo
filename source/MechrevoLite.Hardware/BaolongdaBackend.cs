@@ -140,7 +140,13 @@ internal sealed class BaolongdaBackend : IDisposable
 			//       ⭐ **"⭐ 宁可不认宝龙达，⭐ 也绝不误伤同方"** ✅
 			//       （⭐ 宝龙达漏认可以用 `--fan-watch` 等工具**人工确认** ✅；
 			//         ⭐ 而同方被误判是**静默缩水**，⭐ 极难查 ⚠️）
-			if (!IsBaolongdaModelWhitelisted(out string whitelistNote))
+			bool boardAccepted = IsBaolongdaModelWhitelisted(out string whitelistNote);
+			if (!boardAccepted && T14Mold.IsMold(out string t14Note))
+			{
+				boardAccepted = true;
+				whitelistNote = "T14 系列（" + t14Note + "）";
+			}
+			if (!boardAccepted)
 			{
 				Logger.WriteLine("宝龙达后端：⚠️ 探到 MICommonInterface，⭐ 但**机型不在白名单** ⇒ "
 					+ "⭐ **不认作宝龙达** ✅（⭐ 宁可漏认、⭐ 也绝不误伤同方 ✅）—— " + whitelistNote);
@@ -153,7 +159,8 @@ internal sealed class BaolongdaBackend : IDisposable
 				}
 				return null;
 			}
-			Logger.WriteLine("宝龙达后端：⭐ 机型白名单**通过** ✅ —— " + whitelistNote);			if (IsDisabledByEnvVar())
+			Logger.WriteLine("宝龙达后端：⭐ 机型白名单**通过** ✅ —— " + whitelistNote);
+			if (IsDisabledByEnvVar())
 			{
 				Logger.WriteLine($"宝龙达后端：⭐ 已被环境变量 {EnableEnvVar}=0 显式禁用 ⇒ 跳过（⭐ 排障用）");
 				wmi.Dispose();

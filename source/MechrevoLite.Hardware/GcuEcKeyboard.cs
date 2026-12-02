@@ -42,7 +42,8 @@ internal static class GcuEcKeyboard
 
     internal static bool IsHid => Active && _kind == GcuEcKeyboardKind.HidPerKey;
 
-    internal static bool IsEcSingleZone => Active && _kind == GcuEcKeyboardKind.EcSingleZone;
+    // 声明表点名白光（whiteOnly）的机型：即使按单区探测到 0x766 bit2，也不走单区那套写入。
+    internal static bool IsEcSingleZone => Active && _kind == GcuEcKeyboardKind.EcSingleZone && !EcKeyboardLight.IsWhiteOnly;
 
     internal static bool IsEcWhite => Active && _kind == GcuEcKeyboardKind.EcWhite;
 
@@ -101,6 +102,20 @@ internal static class GcuEcKeyboard
     private static GcuEcKeyboardKind Detect(out string detail)
     {
         bool perKey = false;
+	// 手动纠偏优先：设置里指定了类型就按它走，不再看 HID/能力位。
+	string forcedKind = EcKeyboardLight.ForcedKindName;
+	if (forcedKind is "white" or "single" or "four" or "perkey")
+	{
+		detail = "手动纠偏=" + forcedKind;
+		return forcedKind switch
+		{
+			"white" => GcuEcKeyboardKind.EcWhite,
+			"single" => GcuEcKeyboardKind.EcSingleZone,
+			"four" => GcuEcKeyboardKind.HidFourZone,
+			_ => GcuEcKeyboardKind.HidPerKey
+		};
+	}
+
         bool fourZone = false;
         List<string> seen = new();
         int kbType = 0;
@@ -266,7 +281,7 @@ internal static class GcuEcKeyboard
             Logger.WriteErrorIfChanged("kbd-hotkey-skip", "[kbd-ec] 亮度键跳过（该机型由固件自管）→ 上报档位 " + level);
             return true;
         }
-        if (IsEcWhite)
+        if (IsEcWhite || EcKeyboardLight.IsWhiteOnly)
         {
             // 亮度键是 0~4 档，白光只有关/暗/亮三态：0 => 关，1~2 => 暗，3~4 => 亮。
             // （原来直接夹到 0~2，导致 2/4 被当成"亮"，中间那一档看起来没反应。）
@@ -293,14 +308,17 @@ internal static class GcuEcKeyboard
     /// <summary>EC 白光：沿用 0x78C 的已验证写法，再置 0x767 bit5 锁存。</summary>
     internal static bool ApplyWhite(bool on, int level1to2)
     {
-        if (!IsEcWhite)
+        // 白光判定优先看硬件种类；声明表点名白光（whiteOnly）的机型即使按单区探测到 0x766 bit2，
+        // 也按白光走：否则界面上是白光两档、写入口却按单区拒掉。
+        if (!IsEcWhite && !EcKeyboardLight.IsWhiteOnly)
         {
             return false;
         }
         bool ok = on
             ? EcKeyboardLight.TryApply(true, Math.Clamp(level1to2, 1, EcKeyboardLight.MaxBrightnessLevel))
             : EcKeyboardLight.TrySetPower(false);
-        if (EcKeyboardLight.LatchEnabled)
+        // 触发字节只在硬件种类确认为白光时补发，声明兜底的机型保持原有写入序列不变。
+        if (IsEcWhite && EcKeyboardLight.LatchEnabled)
         {
             EcTriggerByte.TryApply(EcTriggerByte.Latch, 0);
         }

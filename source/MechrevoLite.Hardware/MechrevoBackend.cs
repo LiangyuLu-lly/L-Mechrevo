@@ -81,10 +81,11 @@ internal static class MechrevoBackendOrder
 	/// 表现为「GCU 未连接」而不是"选错后端"）。判据 <see cref="MechrevoHw.IsGcuServiceInstalled" /> 只看
 	/// 服务注册表键 / GCU 是否留下过 ItemSupport 快照 —— 都是**只读**、不启服务、不发包。</para>
 	/// </summary>
-	internal static readonly MechrevoBackendProbe[] Candidates = new MechrevoBackendProbe[4]
+	internal static readonly MechrevoBackendProbe[] Candidates = new MechrevoBackendProbe[6]
 	{
-		// 板号命中宝龙达白名单 ⇒ 即使装了 GCU 服务也先交给宝龙达后端（否则会被 GCU 抢先，表现为「GCU 未连接」）
-		new MechrevoBackendProbe(MechrevoBackendKind.Gcu, () => (MechrevoHw.IsGcuServiceInstalled && !BaolongdaBackend.IsBaolongdaModelWhitelisted(out _)) ? MechrevoHw.GcuBackendMarker : null),
+		// 机型规则先决定后端；GCU 检查仅存在于同方 GCU 候选中。
+		new MechrevoBackendProbe(MechrevoBackendKind.Baolongda, () => BaolongdaBackend.TryCreate()),
+		new MechrevoBackendProbe(MechrevoBackendKind.Gcu, () => MechrevoHw.IsGcuServiceInstalled ? MechrevoHw.GcuBackendMarker : null),
 		// ⭐⭐ 2026-10-16（0.291.9 · 宝龙达适配第 3 步）：⭐ **提到老接口【之前】** ✅
 		//   ⭐ 理由（⭐ 真机实测得出 ⚠️）：⭐ 宝龙达机型的 `MICommonInterface` **类 GUID 与老同方那份完全一致**
 		//     （⭐ `b60bfb48-3e5b-49e4-a0e9-8cffe1b3434b` ✅）⇒ ⭐ 老接口的 GUID 校验**也会通过** ⚠️
@@ -101,9 +102,10 @@ internal static class MechrevoBackendOrder
 		//      ⭐ 板号未命中 ⇒ 多判据任一成功（功能号 22/8/11/12/13，⭐ 见 `BaolongdaWmi.ProbeLiveness` ✅）。
 		//      ⇒ ⭐ 「不误伤同方」**不靠活体判据**，⭐ 靠**白名单** ✅（⭐ 这是本次更正的核心 ✅）。
 		//   ⚠️ 也不能放在 GCU **之前**：⭐ `IsGcuServiceInstalled` 为真说明这台机该走 GCU（⭐ 见上面那段注释 ⚠️）。
-		new MechrevoBackendProbe(MechrevoBackendKind.Baolongda, () => BaolongdaBackend.TryCreate()),
 		new MechrevoBackendProbe(MechrevoBackendKind.LegacyMifs, () => LegacyMifsWmi.TryCreate()),
 		new MechrevoBackendProbe(MechrevoBackendKind.Gcu, () => MechrevoHw.GcuBackendMarker),
+        new MechrevoBackendProbe(MechrevoBackendKind.XingyaoPmc, () => MechrevoHw.GcuBackendMarker),
+        new MechrevoBackendProbe(MechrevoBackendKind.NucUmiLocal, () => MechrevoHw.GcuBackendMarker),
 	};
 
 	/// <summary>
@@ -115,6 +117,9 @@ internal static class MechrevoBackendOrder
 		CheckCandidates(lines, MechrevoBackendKind.Baolongda, MechrevoBackendKind.Baolongda, 1);
 		CheckCandidates(lines, MechrevoBackendKind.LegacyMifs, MechrevoBackendKind.LegacyMifs, 1);
 		CheckCandidates(lines, MechrevoBackendKind.Gcu, MechrevoBackendKind.Gcu, 2);
+        CheckCandidates(lines, MechrevoBackendKind.XingyaoPmc, MechrevoBackendKind.XingyaoPmc, 1);
+        CheckCandidates(lines, MechrevoBackendKind.NucUmiLocal, MechrevoBackendKind.NucUmiLocal, 1);
+        CheckCandidates(lines, MechrevoBackendKind.None, MechrevoBackendKind.None, 0);
 		int fail = 0;
 		foreach (string line in lines)
 		{
@@ -147,8 +152,8 @@ internal static class MechrevoBackendOrder
 	/// </summary>
 	internal static MechrevoBackendProbe[] CandidatesFor(MechrevoBackendKind preferred)
 	{
-		MechrevoBackendProbe gcuGate = Candidates[0];
-		MechrevoBackendProbe baolongda = Candidates[1];
+		MechrevoBackendProbe baolongda = Candidates[0];
+		MechrevoBackendProbe gcuGate = Candidates[1];
 		MechrevoBackendProbe legacyMifs = Candidates[2];
 		MechrevoBackendProbe gcuMarker = Candidates[3];
 		if (preferred == MechrevoBackendKind.Baolongda)
@@ -159,8 +164,12 @@ internal static class MechrevoBackendOrder
 		{
 			return new MechrevoBackendProbe[1] { legacyMifs };
 		}
-		// Gcu gate 与 marker 同一后端：gate 只判断服务，marker 是既有哨兵。
-		return new MechrevoBackendProbe[2] { gcuGate, gcuMarker };
+        if (preferred == MechrevoBackendKind.XingyaoPmc) return new MechrevoBackendProbe[1] { Candidates[4] };
+        if (preferred == MechrevoBackendKind.NucUmiLocal) return new MechrevoBackendProbe[1] { Candidates[5] };
+        if (preferred == MechrevoBackendKind.None) return Array.Empty<MechrevoBackendProbe>();
+		// GCU 检查只对同方 GCU 声明执行。
+		if (preferred == MechrevoBackendKind.Gcu) return new MechrevoBackendProbe[2] { gcuGate, gcuMarker };
+		return Array.Empty<MechrevoBackendProbe>();
 	}
 
 	/// <summary>

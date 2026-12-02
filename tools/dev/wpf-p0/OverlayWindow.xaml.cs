@@ -41,7 +41,84 @@ public partial class OverlayWindow : Window
     private bool _pressed;
     private bool _dragging;
     private bool _acOnline;
+    private int _batteryPercent = -1;
     private bool _locked;
+    private bool _gpuTelemetry = true;
+
+    // 显示项目位：每行 7 项（温度/频率/转速/占空比/功耗/占用/内存），另加电池行。
+    internal const int ItemCpuTemp = 1;
+    internal const int ItemCpuFreq = 2;
+    internal const int ItemCpuRpm = 4;
+    internal const int ItemCpuDuty = 8;
+    internal const int ItemCpuPower = 16;
+    internal const int ItemCpuUsage = 32;
+    internal const int ItemCpuMemory = 64;
+    internal const int ItemGpuTemp = 128;
+    internal const int ItemGpuFreq = 256;
+    internal const int ItemGpuRpm = 512;
+    internal const int ItemGpuDuty = 1024;
+    internal const int ItemGpuPower = 2048;
+    internal const int ItemGpuUsage = 4096;
+    internal const int ItemGpuMemory = 8192;
+    internal const int ItemBattery = 16384;
+
+    internal const int ItemsAll = 32767;
+
+    /// <summary>新版标记位：写配置时或上它，读到带标记的值就说明已是新版掩码。</summary>
+    internal const int ItemsMarker = 0x10000;
+
+    /// <summary>整行项目的合集：一行里一个都不选就把这一行（含标签）整行收起。</summary>
+    internal const int ItemsCpuRow = ItemCpuTemp | ItemCpuFreq | ItemCpuRpm | ItemCpuDuty
+        | ItemCpuPower | ItemCpuUsage | ItemCpuMemory;
+
+    internal const int ItemsGpuRow = ItemGpuTemp | ItemGpuFreq | ItemGpuRpm | ItemGpuDuty
+        | ItemGpuPower | ItemGpuUsage | ItemGpuMemory;
+
+    /// <summary>基础四项：温度、频率、风扇转速、风扇占空比（每行都算）。</summary>
+    internal const int ItemsBasic = ItemCpuTemp | ItemCpuFreq | ItemCpuRpm | ItemCpuDuty
+        | ItemGpuTemp | ItemGpuFreq | ItemGpuRpm | ItemGpuDuty;
+
+    /// <summary>简约档：基础四项（温度/频率/风扇转速/占空比）。不含电池行——三档预设都不动电池开关。</summary>
+    internal const int ItemsSimple = ItemsBasic;
+
+    /// <summary>标准档：简约档 + 功耗 + 占用。</summary>
+    internal const int ItemsStandard = ItemsSimple | ItemCpuPower | ItemCpuUsage
+        | ItemGpuPower | ItemGpuUsage;
+
+    /// <summary>详细档：标准档再加内存/显存。</summary>
+    internal const int ItemsFull = ItemsStandard | ItemCpuMemory | ItemGpuMemory;
+
+    private int _items = ItemsStandard;
+
+    /// <summary>显示项目变化（点悬浮窗切档位、或设置里改勾选），参数是位掩码；设置界面靠它同步勾选。</summary>
+    internal static event Action<int>? ItemMaskChanged;
+
+    internal static int PresetFor(int mode) => mode >= 2 ? ItemsFull : mode >= 1 ? ItemsStandard : ItemsSimple;
+
+    /// <summary>
+    /// 旧版掩码（每行 3 项：功耗=1 占用=2 内存=4 / GPU 为 8·16·32，电池=64）换算成本版 15 位。
+    /// 旧版里温度/频率/风扇转速占空比是恒显示的，换算时一并打开。
+    /// </summary>
+    internal static int LegacyToItems(int legacy)
+    {
+        // 旧版里温度/频率/风扇转速占空比恒显示，换算时一并打开。
+        int mask = ItemsBasic;
+        if ((legacy & 1) != 0) mask |= ItemCpuPower;
+        if ((legacy & 2) != 0) mask |= ItemCpuUsage;
+        if ((legacy & 4) != 0) mask |= ItemCpuMemory;
+        if ((legacy & 8) != 0) mask |= ItemGpuPower;
+        if ((legacy & 16) != 0) mask |= ItemGpuUsage;
+        if ((legacy & 32) != 0) mask |= ItemGpuMemory;
+        if ((legacy & 64) != 0) mask |= ItemBattery;
+        return mask;
+    }
+
+    /// <summary>档位只按非电池项比较，电池开关不参与档位判定。</summary>
+    internal static int NearestPreset(int mask)
+    {
+        int body = mask & ~ItemBattery;
+        return body == ItemsFull ? 2 : body == ItemsStandard ? 1 : 0;
+    }
 
     public OverlayWindow(Func<OverlaySnapshot> provider)
     {
@@ -51,6 +128,7 @@ public partial class OverlayWindow : Window
         try
         {
             _displayMode = Math.Clamp(MechrevoLite.AppConfig.Get("overlay_wpf_mode", 1), 0, 2);
+            _items = ResolveSavedItems(_displayMode);
             ApplyOverlayBackground(Math.Clamp(MechrevoLite.AppConfig.Get("overlay_opacity", 72), 30, 100));
             // 默认 2 秒（与 Core 采样泵、设置界面的默认值一致）。
         _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(MechrevoLite.AppConfig.Get("overlay_interval_ms", 2000), 500, 10000));
@@ -58,6 +136,7 @@ public partial class OverlayWindow : Window
         catch
         {
             _displayMode = 1;
+            _items = ItemsStandard;
         }
         ApplyDisplayMode();
         SourceInitialized += (_, _) =>
@@ -120,14 +199,15 @@ public partial class OverlayWindow : Window
         {
             OverlaySnapshot s = _provider();
             _acOnline = s.AcOnline;
+            _batteryPercent = s.BatteryPercent;
             var hw = L_Mechrevo.WpfP0.Services.WpfBackend.Hw;
             // 无界 APU 没有独显（NoDgpu），但仍有 AMD 核显温度/频率/功耗，GPU 行必须显示。
-            bool showGpu = L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration != MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu
-                || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu == true;
-            GpuRow.Visibility = showGpu ? Visibility.Visible : Visibility.Collapsed;
+            _gpuTelemetry = L_Mechrevo.WpfP0.Services.WpfBackend.GpuTelemetryCapability;
+            ApplyRowVisibility();
             GpuTempText.Text = FormatTemp(s.GpuTemp);
             GpuFreqText.Text = FormatFreq(s.GpuCoreFreq);
-            GpuFanText.Text = FormatFan(s.GpuFanRpm, s.GpuFanDuty);
+            GpuRpmText.Text = FormatRpm(s.GpuFanRpm);
+            GpuDutyText.Text = FormatDuty(s.GpuFanDuty);
             GpuPowerText.Text = FormatPower(s.GpuPower);
             GpuUsageText.Text = FormatPercent(s.GpuUsage);
             GpuUsageBar.Value = Math.Clamp(s.GpuUsage, 0, 100);
@@ -136,7 +216,8 @@ public partial class OverlayWindow : Window
 
             CpuTempText.Text = FormatTemp(s.CpuTemp);
             CpuFreqText.Text = FormatFreq(s.CpuFrequency);
-            CpuFanText.Text = FormatFan(s.CpuFanRpm, s.CpuFanDuty);
+            CpuRpmText.Text = FormatRpm(s.CpuFanRpm);
+            CpuDutyText.Text = FormatDuty(s.CpuFanDuty);
             CpuPowerText.Text = FormatPower(s.CpuPower);
             CpuUsageText.Text = FormatPercent(s.CpuUsage);
             CpuUsageBar.Value = Math.Clamp(s.CpuUsage, 0, 100);
@@ -169,15 +250,9 @@ public partial class OverlayWindow : Window
 
     private static string FormatFreq(int mhz) => mhz > 0 ? (mhz / 1000.0).ToString("0.0") + "G" : "—";
 
-    private static string FormatFan(int rpm, int duty)
-    {
-        string speed = rpm > 0 ? rpm + " RPM" : "— RPM";
-        if (duty < 0)
-        {
-            return speed;
-        }
-        return speed + " · " + duty + "%";
-    }
+    private static string FormatRpm(int rpm) => rpm > 0 ? rpm + "R" : "—R";
+
+    private static string FormatDuty(int duty) => duty >= 0 ? duty + "%" : "—%";
 
     private static string FormatPower(float watts) => watts > 0 ? watts.ToString("0.0") + "W" : "—";
 
@@ -185,8 +260,70 @@ public partial class OverlayWindow : Window
 
     private void UpdateBatteryVisibility()
     {
-        bool showBattery = !_acOnline;
+        // 先看用户有没有关掉电池行；开着时再有电量就显示（插电时同样显示"电量 + 电源供电 · 状态"），
+        // 只有读不到电量且插电时才收起，避免整行只剩一个「—」。
+        bool enabled = (_items & ItemBattery) != 0;
+        bool showBattery = enabled && (_batteryPercent >= 0 || !_acOnline);
         BatteryPanel.Visibility = showBattery ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private bool HasItem(int bit) => (_items & bit) != 0;
+
+    /// <summary>行是否显示：该行有任意一项被选中，且（GPU 行还要求）本机有 GPU 遥测。</summary>
+    private void ApplyRowVisibility()
+    {
+        GpuRow.Visibility = Vis((_items & ItemsGpuRow) != 0 && _gpuTelemetry);
+        CpuRow.Visibility = Vis((_items & ItemsCpuRow) != 0);
+    }
+
+    private static Visibility Vis(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>
+    /// 读显示项目掩码。只用一个配置键：新版把版本标记写在掩码高位（<see cref="ItemsMarker"/>），
+    /// 没有标记的值就是旧版掩码，换算后原地写回，不留第二份存储。
+    /// </summary>
+    internal static int ResolveSavedItems(int mode)
+    {
+        int raw = MechrevoLite.AppConfig.Get("overlay_items", -1);
+        if (raw < 0)
+        {
+            return PresetFor(mode);
+        }
+        if ((raw & ItemsMarker) != 0)
+        {
+            return raw & ItemsAll;
+        }
+        int migrated = LegacyToItems(raw);
+        try
+        {
+            MechrevoLite.AppConfig.Set("overlay_items", migrated | ItemsMarker);
+        }
+        catch
+        {
+        }
+        return migrated;
+    }
+
+    private void SaveItems()
+    {
+        try
+        {
+            MechrevoLite.AppConfig.Set("overlay_items", _items | ItemsMarker);
+            MechrevoLite.AppConfig.Set("overlay_wpf_mode", _displayMode);
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>设置界面改了显示项目：立即套用，并把档位同步到最接近的预设。</summary>
+    internal void ApplyItemMask(int mask)
+    {
+        _items = mask & ItemsAll;
+        _displayMode = NearestPreset(_items);
+        SaveItems();
+        ApplyDisplayMode();
+        ItemMaskChanged?.Invoke(_items);
     }
 
     private static string CloseParen() => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName.Equals("zh", System.StringComparison.OrdinalIgnoreCase) ? "）" : ")";
@@ -271,6 +408,8 @@ public partial class OverlayWindow : Window
     {
         ApplyOverlayBackground(Math.Clamp(opacity, 30, 100));
         _displayMode = Math.Clamp(mode, 0, 2);
+        // 这里不动 _items：档位只由「单击悬浮窗」或设置里的勾选决定，
+        // 改透明度/间隔不该把用户自定义的勾选冲回预设。
         _timer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(intervalMs, 500, 10000));
         ApplyDisplayMode();
         if (resetPosition)
@@ -283,6 +422,7 @@ public partial class OverlayWindow : Window
             MechrevoLite.AppConfig.Set("overlay_opacity", (int)Math.Round(opacity));
             MechrevoLite.AppConfig.Set("overlay_interval_ms", intervalMs);
             MechrevoLite.AppConfig.Set("overlay_wpf_mode", _displayMode);
+            MechrevoLite.AppConfig.Set("overlay_items", _items | ItemsMarker);
         }
         catch
         {
@@ -327,35 +467,39 @@ public partial class OverlayWindow : Window
 
     private void ApplyDisplayMode()
     {
-        bool standard = _displayMode >= 1;
-        bool complete = _displayMode >= 2;
-        Visibility standardVisibility = standard ? Visibility.Visible : Visibility.Collapsed;
-        Visibility completeVisibility = complete ? Visibility.Visible : Visibility.Collapsed;
+        // 逐项独立控制：GPU 行 / CPU 行各 7 项（温度·频率·转速·占空比·功耗·占用·内存），另加电池行。
+        GpuTempText.Visibility = Vis(HasItem(ItemGpuTemp));
+        GpuFreqText.Visibility = Vis(HasItem(ItemGpuFreq));
+        GpuRpmText.Visibility = Vis(HasItem(ItemGpuRpm));
+        GpuDutyText.Visibility = Vis(HasItem(ItemGpuDuty));
+        GpuPowerText.Visibility = Vis(HasItem(ItemGpuPower));
+        GpuUsageText.Visibility = Vis(HasItem(ItemGpuUsage));
+        GpuUsageBar.Visibility = Vis(HasItem(ItemGpuUsage));
+        GpuMemoryText.Visibility = Vis(HasItem(ItemGpuMemory));
+        GpuMemoryBar.Visibility = Vis(HasItem(ItemGpuMemory));
 
-        GpuPowerText.Visibility = standardVisibility;
-        GpuUsageText.Visibility = standardVisibility;
-        GpuUsageBar.Visibility = standardVisibility;
-        GpuMemoryText.Visibility = completeVisibility;
-        GpuMemoryBar.Visibility = completeVisibility;
-        CpuPowerText.Visibility = standardVisibility;
-        CpuUsageText.Visibility = standardVisibility;
-        CpuUsageBar.Visibility = standardVisibility;
-        CpuMemoryText.Visibility = completeVisibility;
-        CpuMemoryBar.Visibility = completeVisibility;
+        CpuTempText.Visibility = Vis(HasItem(ItemCpuTemp));
+        CpuFreqText.Visibility = Vis(HasItem(ItemCpuFreq));
+        CpuRpmText.Visibility = Vis(HasItem(ItemCpuRpm));
+        CpuDutyText.Visibility = Vis(HasItem(ItemCpuDuty));
+        CpuPowerText.Visibility = Vis(HasItem(ItemCpuPower));
+        CpuUsageText.Visibility = Vis(HasItem(ItemCpuUsage));
+        CpuUsageBar.Visibility = Vis(HasItem(ItemCpuUsage));
+        CpuMemoryText.Visibility = Vis(HasItem(ItemCpuMemory));
+        CpuMemoryBar.Visibility = Vis(HasItem(ItemCpuMemory));
+        ApplyRowVisibility();
         UpdateBatteryVisibility();
     }
 
+    /// <summary>单击悬浮窗：在「简约 → 标准 → 详细」之间循环，并把结果广播给设置界面。</summary>
     private void CycleDisplayMode()
     {
         _displayMode = (_displayMode + 1) % 3;
-        try
-        {
-            MechrevoLite.AppConfig.Set("overlay_wpf_mode", _displayMode);
-        }
-        catch
-        {
-        }
+        // 换档只改「行内项目」，电池开关保持用户自己的选择。
+        _items = PresetFor(_displayMode) | (_items & ItemBattery);
+        SaveItems();
         ApplyDisplayMode();
+        ItemMaskChanged?.Invoke(_items);
     }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)

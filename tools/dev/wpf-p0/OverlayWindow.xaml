@@ -35,17 +35,19 @@
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol0" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol1" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol2" />
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol3" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol4" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol5" />
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol6" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol7" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol8" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol9" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="GpuLabel" Text="GPU:" Foreground="#22C55E" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" />
                 <TextBlock x:Name="GpuTempText" Grid.Column="1" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
                 <TextBlock x:Name="GpuFreqText" Grid.Column="2" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="GpuFanText" Grid.Column="3" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="GpuPowerText" Grid.Column="4" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="GpuUsageText" Grid.Column="5" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <ProgressBar x:Name="GpuUsageBar" Grid.Column="6" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
+                <TextBlock x:Name="GpuRpmText" Grid.Column="3" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="GpuDutyText" Grid.Column="4" Text="—" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="GpuPowerText" Grid.Column="5" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="GpuUsageText" Grid.Column="6" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <ProgressBar x:Name="GpuUsageBar" Grid.Column="7" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
                              Foreground="#22C55E" Background="#33FFFFFF" BorderThickness="0" VerticalAlignment="Center" />
-                <TextBlock x:Name="GpuMemoryText" Grid.Column="7" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <ProgressBar x:Name="GpuMemoryBar" Grid.Column="8" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
+                <TextBlock x:Name="GpuMemoryText" Grid.Column="8" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <ProgressBar x:Name="GpuMemoryBar" Grid.Column="9" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
                              Foreground="#22C55E" Background="#33FFFFFF" BorderThickness="0" VerticalAlignment="Center" />
             </Grid>
             <Grid x:Name="CpuRow" Margin="0,3,0,0">
@@ -53,17 +55,19 @@
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol0" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol1" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol2" />
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol3" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol4" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol5" />
                     <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol6" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol7" /><ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol8" />
+                    <ColumnDefinition Width="Auto" SharedSizeGroup="OverlayCol9" />
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="CpuLabel" Text="CPU:" Foreground="#22D3EE" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" />
                 <TextBlock x:Name="CpuTempText" Grid.Column="1" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
                 <TextBlock x:Name="CpuFreqText" Grid.Column="2" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="CpuFanText" Grid.Column="3" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="CpuPowerText" Grid.Column="4" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <TextBlock x:Name="CpuUsageText" Grid.Column="5" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <ProgressBar x:Name="CpuUsageBar" Grid.Column="6" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
+                <TextBlock x:Name="CpuRpmText" Grid.Column="3" Text="—" Margin="8,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="CpuDutyText" Grid.Column="4" Text="—" Margin="6,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="CpuPowerText" Grid.Column="5" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <TextBlock x:Name="CpuUsageText" Grid.Column="6" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <ProgressBar x:Name="CpuUsageBar" Grid.Column="7" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
                              Foreground="#22D3EE" Background="#33FFFFFF" BorderThickness="0" VerticalAlignment="Center" />
-                <TextBlock x:Name="CpuMemoryText" Grid.Column="7" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
-                <ProgressBar x:Name="CpuMemoryBar" Grid.Column="8" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
+                <TextBlock x:Name="CpuMemoryText" Grid.Column="8" Text="—" Margin="12,0,0,0" FontSize="12" VerticalAlignment="Center" />
+                <ProgressBar x:Name="CpuMemoryBar" Grid.Column="9" Width="30" Height="7" Margin="4,0,0,0" Minimum="0" Maximum="100"
                              Foreground="#22D3EE" Background="#33FFFFFF" BorderThickness="0" VerticalAlignment="Center" />
             </Grid>
             <StackPanel x:Name="BatteryPanel" Margin="0,4,0,0" HorizontalAlignment="Right" Orientation="Horizontal">

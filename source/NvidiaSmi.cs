@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using MechrevoLite.Helpers;
 
 public static class NvidiaSmi
 {
@@ -55,9 +56,7 @@ public static class NvidiaSmi
 				StartInfo = startInfo
 			};
 			process.Start();
-			string result = process.StandardOutput.ReadToEnd();
-			process.WaitForExit();
-			return result;
+			return ProcessHelper.TryCollectOutput(process, 5_000, out string result, out _) ? result : string.Empty;
 		}
 		catch (Exception)
 		{

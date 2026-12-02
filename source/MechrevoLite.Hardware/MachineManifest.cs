@@ -50,11 +50,13 @@ public sealed class ManifestMatch
 {
 	private static readonly IReadOnlyList<string> Empty = Array.Empty<string>();
 
-	public ManifestMatch(IReadOnlyList<string>? platformCodes = null, IReadOnlyList<string>? boardPrefixes = null, IReadOnlyList<string>? modelKeywords = null)
+	public ManifestMatch(IReadOnlyList<string>? platformCodes = null, IReadOnlyList<string>? boardPrefixes = null,
+		IReadOnlyList<string>? modelKeywords = null, IReadOnlyList<string>? biosPrefixes = null)
 	{
 		PlatformCodes = platformCodes ?? Empty;
 		BoardPrefixes = boardPrefixes ?? Empty;
 		ModelKeywords = modelKeywords ?? Empty;
+		BiosPrefixes = biosPrefixes ?? Empty;
 	}
 
 	public IReadOnlyList<string> PlatformCodes { get; }
@@ -63,10 +65,13 @@ public sealed class ManifestMatch
 
 	public IReadOnlyList<string> ModelKeywords { get; }
 
-	public bool IsEmpty => PlatformCodes.Count == 0 && BoardPrefixes.Count == 0 && ModelKeywords.Count == 0;
+	/// <summary>BIOS 版本前缀（如 T14 一支的 T140 / T141）：板号与型号都认不出来时，BIOS 还能兜一层。</summary>
+	public IReadOnlyList<string> BiosPrefixes { get; }
+
+	public bool IsEmpty => PlatformCodes.Count == 0 && BoardPrefixes.Count == 0 && ModelKeywords.Count == 0 && BiosPrefixes.Count == 0;
 
 	/// <summary>命中返回命中的那一条依据（写日志用），未命中原样返回 null。</summary>
-	public string? Hit(string? board, string? model, string? platformCode)
+	public string? Hit(string? board, string? model, string? platformCode, string? bios = null)
 	{
 		string text = platformCode ?? "";
 		foreach (string code in PlatformCodes)
@@ -90,6 +95,14 @@ public sealed class ManifestMatch
 			if (text3.Length != 0 && text3.Contains(keyword, StringComparison.OrdinalIgnoreCase))
 			{
 				return "model=" + keyword;
+			}
+		}
+		string text4 = bios ?? "";
+		foreach (string prefix in BiosPrefixes)
+		{
+			if (text4.Length != 0 && text4.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+			{
+				return "bios=" + prefix;
 			}
 		}
 		return null;

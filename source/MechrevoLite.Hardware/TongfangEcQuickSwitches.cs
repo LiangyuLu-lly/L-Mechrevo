@@ -8,23 +8,44 @@ namespace MechrevoLite.Hardware;
 
 // 机型适配参考：OpenRevo (https://github.com/faintonce/open-revo, GPL-3.0)。
 
-/// <summary>NUC/UMI 高频快捷开关：Fn 锁、摄像头、Win 键锁，直接走 ACPI EC。</summary>
-internal static class NucQuickSwitches
+/// <summary>
+/// 同方 EC 通用快捷开关位：Fn 锁、摄像头、Win 键锁、关机 USB 给电、来电自启、强冷。
+/// <para>这套地址表同方机器和 NUC/UMI 是同一套（不是 NUC 独有），区别只在「这块 EC 是不是同方那一支」。</para>
+/// <para>宝龙达那支 EC 地址表不同，同一位不是同一个功能 ⇒ 走各自的厂商通道或声明为 none。</para>
+/// </summary>
+internal static class TongfangEcQuickSwitches
 {
-    private const int FnLockAddress = 1870;      // 0x74E bit4
-    private const int CameraCutoffAddress = 1831; // 0x727 bit3
-    private const int WinKeyStatusAddress = 1896; // 0x768 bit0
-    private const int TriggerAddress = 1895;      // 0x767 bit0
+    // 地址默认值就是同方 EC 那套；机型声明里给了地址（quickSwitch 通道的 params）就用声明表的值。
+    private static int FnLockAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "fnLock", 1870);      // 0x74E bit4
+    private static int CameraCutoffAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "camera", 1831); // 0x727 bit3
+    private static int WinKeyStatusAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "winkey", 1896); // 0x768 bit0
+    private static int TriggerAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "trigger", 1895);     // 0x767 bit0
+    private static int AcRecoveryAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "acRecovery", 1830); // 0x726 bit3
+    private static int CopilotAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "copilot", 1832);     // 0x728 bit2
+    private static int FanBoostAddress => DeclarationRuntime.RegisterAddress("quickSwitch", "fanBoost", 1873);   // 0x751
+
     private const int FnLockBit = 0x10;
     private const int CameraCutoffBit = 0x08;
     private const int WinKeyBit = 0x01;
     private const int UsbChargeLevelBit = 0x10;   // 0x767 bit4 关机 USB 给电（常驻电平）
-    private const int AcRecoveryAddress = 1830; // 0x726 bit3
     private const int AcRecoveryBit = 0x08;
-    private const int CopilotAddress = 1832; // 0x728 bit2
     private const int CopilotBit = 0x04;
-    private const int FanBoostAddress = 1873; // 0x751
     private const int FanBoostBit = 0x40;
+
+    /// <summary>诊断用：这个开关实际走哪条通道、哪个地址（同方 EC 的那套位）。</summary>
+    internal static string DescribeChannel(string key)
+    {
+        return key switch
+        {
+            "fnkey" => "同方 EC 0x" + FnLockAddress.ToString("X") + " bit4",
+            "winkey" => "同方 EC 0x" + WinKeyStatusAddress.ToString("X") + " bit0",
+            "camera" => "同方 EC 0x" + CameraCutoffAddress.ToString("X") + " bit3",
+            "usb" => "同方 EC 0x" + TriggerAddress.ToString("X") + " bit4",
+            "acrecovery" => "同方 EC 0x" + AcRecoveryAddress.ToString("X") + " bit3",
+            "fanboost" => "同方 EC 0x" + FanBoostAddress.ToString("X") + " bit6",
+            _ => "同方 EC（未登记位）",
+        };
+    }
 
     /// <summary>声明表指定「关机 USB 给电」走本地 EC 通道（未声明 ⇒ 沿用原有通道）。</summary>
     internal static bool UsesEcUsbCharge => DeclarationRuntime.Flag("usbCharge", "ec");
@@ -83,6 +104,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetUsbChargingLevel(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("usbCharge"))
+        {
+            return false;
+        }
         bool acBefore = TryRead(AcRecoveryAddress, out int acOld) && (acOld & AcRecoveryBit) != 0;
         // 走统一入口，只改 bit4，键盘灯锁存/风扇表/彩虹位原样保留。
         bool ok = on
@@ -118,6 +143,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetFnLock(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("fnkey"))
+        {
+            return false;
+        }
         if (DeclarationRuntime.FeatureBlocked("quickSwitch", "ec"))
         {
             return false;
@@ -172,6 +201,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetCamera(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("camera"))
+        {
+            return false;
+        }
         if (!TryRead(CameraCutoffAddress, out int current))
         {
             return false;
@@ -199,6 +232,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetWinKeyLock(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("winkey"))
+        {
+            return false;
+        }
         if (DeclarationRuntime.FeatureBlocked("quickSwitch", "ec"))
         {
             return false;
@@ -289,6 +326,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetAcRecovery(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("acRecovery"))
+        {
+            return false;
+        }
         if (DeclarationRuntime.FeatureBlocked("acRecovery", "ec"))
         {
             return false;
@@ -303,6 +344,61 @@ internal static class NucQuickSwitches
             return false;
         }
         confirmed = TryRead(AcRecoveryAddress, out int after) && ((after & AcRecoveryBit) != 0) == on;
+        if (confirmed)
+        {
+            RememberAcRecovery(on);
+        }
+        return confirmed;
+    }
+
+    /// <summary>来电自启的持久意图（这一位开机后被固件清掉，以软件记忆为准）。</summary>
+    internal static bool TryGetAcRecoveryMemory(out bool on)
+    {
+        on = AppConfig.Get("ac_recovery", 0) != 0;
+        return true;
+    }
+
+    private static void RememberAcRecovery(bool on)
+    {
+        AppConfig.Set("ac_recovery", on ? 1 : 0);
+        AppConfig.Flush();
+    }
+
+    /// <summary>
+    /// 开机按记忆把来电自启重下发一次：读当前字节 → 只改 bit3 → 写回 → 回读确认。
+    /// 与关机 USB 给电同一套路（那一位也是开机就没了，只能靠软件记忆）。
+    /// </summary>
+    internal static bool ApplyPersistedAcRecovery(MechrevoHw hw)
+    {
+        // 与 USB 给电 / Fn 锁同一套路：只有记忆是「开」才碰硬件，没记忆过的机器一行都不写。
+        if (!Allowed("acRecovery") || DeclarationRuntime.FeatureBlocked("acRecovery", "ec"))
+        {
+            return false;
+        }
+        TryGetAcRecoveryMemory(out bool want);
+        if (!want)
+        {
+            return false;
+        }
+        if (!TryRead(AcRecoveryAddress, out int current))
+        {
+            Logger.WriteLine($"[acrecovery] 开机重下发：跳过（EC 0x{AcRecoveryAddress:X} 读不到）");
+            return false;
+        }
+        int target = current | AcRecoveryBit;
+        if (target == current)
+        {
+            hw.QuickSwitches["acrecovery"] = true;
+            Logger.WriteLine($"[acrecovery] 开机重下发：EC 已是开(0x{current:X2}) ⇒ 不写");
+            return true;
+        }
+        bool written = TryWrite(AcRecoveryAddress, target);
+        bool confirmed = written && TryRead(AcRecoveryAddress, out int after) && (after & AcRecoveryBit) != 0;
+        if (confirmed)
+        {
+            hw.QuickSwitches["acrecovery"] = true;
+        }
+        Logger.WriteLine($"[acrecovery] 开机重下发：0x{current:X2}⇒0x{target:X2} · 写={written} 确认={confirmed}");
         return confirmed;
     }
 
@@ -326,6 +422,10 @@ internal static class NucQuickSwitches
     internal static bool TrySetFanBoost(bool on, out bool confirmed)
     {
         confirmed = false;
+        if (!Allowed("fanBoost"))
+        {
+            return false;
+        }
         // 声明 blocked=1 的机型没有独立强冷位（0x751 那一位是档位字节），必须整条拒绝，否则会顺手改档位。
         if (DeclarationRuntime.Flag("fanBoost", "blocked"))
         {
@@ -436,6 +536,19 @@ internal static class NucQuickSwitches
         return false;
     }
 
+    internal static bool TryReadFanBoostFromDriver(out bool on) => TryReadDriverBit(FanBoostAddress, FanBoostBit, out on);
+
+    internal static bool TryReadCopilotFromDriver(out bool on) => TryReadDriverBit(CopilotAddress, CopilotBit, out on);
+
+    internal static bool TryReadAcRecoveryFromDriver(out bool on) => TryReadDriverBit(AcRecoveryAddress, AcRecoveryBit, out on);
+
+    private static bool TryReadDriverBit(int address, int mask, out bool on)
+    {
+        bool read = AcpiDriverEc.TryReadByte(address, out byte value);
+        on = read && (value & mask) != 0;
+        return read;
+    }
+
     internal static void Sync(MechrevoHw hw)
     {
         if (TryRead(FnLockAddress, out int fn))
@@ -454,8 +567,9 @@ internal static class NucQuickSwitches
         {
             hw.QuickSwitches["winkey"] = (win & WinKeyBit) != 0;
         }
-        // 触摸板状态只认 Windows PTP；0x7A6 bit3 不是触摸板开关位（见 TrySetTouchpad 注释）。
-        if (ReadPtpRegistry(out bool ptpEnabled))
+        // 触摸板状态：本机有厂商通道（功能号 12）时以它为准（见 BaolongdaStateSnapshot），
+        // 否则只认 Windows PTP；0x7A6 bit3 不是触摸板开关位（见 TrySetTouchpad 注释）。
+        if (!hw.UsesBaolongda && ReadPtpRegistry(out bool ptpEnabled))
         {
             hw.QuickSwitches["touchpad"] = ptpEnabled;
         }
@@ -487,8 +601,34 @@ internal static class NucQuickSwitches
         return false;
     }
 
+    /// <summary>这个开关在本机是否允许写：声明为 none 或未适配机型一律不允许。</summary>
+    private static bool Allowed(string feature)
+    {
+        // 未适配机型：EC 位一律不写（摄像头有 Windows PnP 主通道，入口照旧可用）。
+        if (DeclarationRuntime.ConservativeMode)
+        {
+            Logger.WriteLineIfChanged("quick-conservative-" + feature,
+                "[quick] 未适配机型 ⇒ 不写同方 EC 位（" + feature + "）");
+            return false;
+        }
+        if (DeclarationRuntime.FeatureBlocked(feature, "ec", "gcu", "wmi-mailbox", "mqtt"))
+        {
+            Logger.WriteLineIfChanged("quick-allowed-" + feature,
+                "[quick] " + feature + " 声明为不可用 ⇒ 拒绝执行（同方 EC 位未写）");
+            return false;
+        }
+        return true;
+    }
+
     private static bool TryWrite(int address, int value)
     {
+        // 这支模具的 EC 地址表与同方不同：同一个地址不是同一个功能 ⇒ 一律不写（读写都不落位）。
+        if (MechrevoLite.Hardware.T14Mold.IsMold(out string _))
+        {
+            Logger.WriteLineIfChanged("t14-quickswitch-write-blocked",
+                "[quick] 该机型 EC 地址表与同方不同 ⇒ 拒绝写 0x" + address.ToString("X"));
+            return false;
+        }
         return AcpiDriverEc.TryWriteByte(address, value) || EcPortIo.TryWriteByte(address, value);
     }
 }

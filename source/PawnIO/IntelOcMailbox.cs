@@ -97,7 +97,7 @@ internal sealed class IntelOcMailbox : IDisposable
 		});
 	}
 
-	internal void Restore(int domain)
+	internal void RestoreOffset(int domain)
 	{
 		Locked(() =>
 		{
@@ -107,7 +107,9 @@ internal sealed class IntelOcMailbox : IDisposable
 				throw new InvalidOperationException("No captured baseline.");
 			}
 			uint previous = Command(16, domain, 0u);
-			WriteVerified(domain, value, previous);
+			const uint offsetMask = 0xFFE00000u;
+			uint desired = (previous & ~offsetMask) | (value & offsetMask);
+			WriteVerified(domain, desired, previous);
 			return true;
 		});
 	}
@@ -123,7 +125,9 @@ internal sealed class IntelOcMailbox : IDisposable
 			Command(17, domain, desired);
 			if (Command(16, domain, 0u) != desired)
 			{
-				throw new InvalidOperationException("CPU readback differs; firmware protection may have rejected the change.");
+				var error = new InvalidOperationException("CPU readback differs; firmware protection may have rejected the change.");
+				error.Data["MailboxWriteRejected"] = true;
+				throw error;
 			}
 		}
 		catch (Exception ex)

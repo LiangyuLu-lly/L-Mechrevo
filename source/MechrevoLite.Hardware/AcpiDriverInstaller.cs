@@ -19,7 +19,7 @@ internal static class AcpiDriverInstaller
 	private const int GenericWrite = 0x40000000;
 	private const int FileShareReadWrite = 3;
 	private const int OpenExisting = 3;
-	private const int RetryHours = 6;
+	private const int RetryMinutes = 10;
 	private const int ProbeCacheMs = 3000;
 
 	private static readonly object Gate = new();
@@ -93,9 +93,12 @@ internal static class AcpiDriverInstaller
 			}
 			long last = 0;
 			long.TryParse(AppConfig.GetString(AttemptKey) ?? "", out last);
-			if (!force && last > 0 && DateTime.UtcNow.Ticks - last < TimeSpan.FromHours(RetryHours).Ticks)
+			// 设备节点不在（重启后 ACPI\INOU0000 没回来）就必须重试：节流会把它挡住，EC 模式就整片失效。
+			bool nodeMissing = !DeviceNodePresent();
+			if (!force && !nodeMissing && last > 0 && DateTime.UtcNow.Ticks - last < TimeSpan.FromMinutes(RetryMinutes).Ticks)
 			{
-				detail = RetryHours + " 小时内已尝试过安装，本次跳过";
+				detail = "设备仍打不开 · " + RetryMinutes + " 分钟内已尝试过安装，本次跳过（设备节点在）";
+				Logger.WriteErrorIfChanged("acpi-drv-skip", "[acpi-drv] " + detail);
 				return false;
 			}
 			AppConfig.Set(AttemptKey, DateTime.UtcNow.Ticks.ToString());
@@ -117,7 +120,7 @@ internal static class AcpiDriverInstaller
 				detail = "驱动安装成功（pnputil 退出码 " + code + (scanned ? " · 已重新枚举设备" : "") + "）";
 				Logger.WriteError("[acpi-drv] " + detail);
 				// 设备刚能打开：机型判定/门控结论要重算，否则还是"打不开驱动"那一版缓存。
-				RuntimeModelSupport.InvalidateCache();
+				RuntimeModelSupport.InvalidateCache(); MechrevoLite.Contracts.MechrevoDeviceCapabilities.Invalidate();
 				return true;
 			}
 			// 节点在、驱动包也导入了，设备还是打不开：多半是被禁用/没启动 ⇒ 明确启用一次再等（不需要重启）。
@@ -131,7 +134,7 @@ internal static class AcpiDriverInstaller
 				{
 					detail = "驱动安装成功（导包后启用设备生效；pnputil 退出码 " + code + "）";
 					Logger.WriteError("[acpi-drv] " + detail);
-					RuntimeModelSupport.InvalidateCache();
+					RuntimeModelSupport.InvalidateCache(); MechrevoLite.Contracts.MechrevoDeviceCapabilities.Invalidate();
 					return true;
 				}
 			}

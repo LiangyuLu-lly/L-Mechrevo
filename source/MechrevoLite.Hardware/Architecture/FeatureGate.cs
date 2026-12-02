@@ -18,14 +18,52 @@ internal static class FeatureGate
     internal static Func<FeatureId, bool?>? LocalChannelEvidenceProvider { get; set; }
 	internal static FeatureDecision Get(FeatureId feature, MechrevoHw? hw)
 	{
+		// 未适配机型（声明表没命中任何条目）⇒ 写入类功能默认不支持：
+		// 没证据就别写，只读遥测照旧。真实硬件才走这条，离线矩阵自测用合成事实不受影响。
+		if (hw != null && DeclarationRuntime.ConservativeMode && IsWriteFeature(feature))
+		{
+			global::Logger.WriteLineIfChanged("gate-conservative-" + feature,
+				"[gate] 未适配机型 · 保守模式 ⇒ " + feature + " 判为不支持（未命中机型声明表）");
+			BackendKind conservativeBackend = MachineFacts.From(hw).Backend;
+			return new FeatureDecision(feature, FeatureAvailability.Unsupported, conservativeBackend,
+				BackendChannel.None, "未适配机型 · 保守模式", new[] { "manifest:none" });
+		}
 		return Get(feature, MachineFacts.From(hw), FeatureProbe.From(hw));
 	}
 
+	/// <summary>写入类功能：没适配过的机型默认不提供（只读遥测、Windows 本地通道不受影响）。</summary>
+	private static bool IsWriteFeature(FeatureId feature)
+	{
+		return feature is FeatureId.FanCurve or FeatureId.FanBoost or FeatureId.ChargeLimit
+			or FeatureId.LogoLight or FeatureId.Lightbar or FeatureId.HingeLight or FeatureId.SyncLight
+			or FeatureId.GpuModeSwitch or FeatureId.GpuHotSwap or FeatureId.IgpuOnly;
+	}
+
+	/// <summary>灯光类功能：非同方系要求声明表显式写通道才显示。</summary>
+	private static bool IsLightFeature(FeatureId feature)
+	{
+		return feature == FeatureId.KeyboardLight || feature == FeatureId.LogoLight
+			|| feature == FeatureId.Lightbar || feature == FeatureId.HingeLight || feature == FeatureId.SyncLight;
+	}
+
+	/// <summary>声明表里是否为本机写了该功能的通道（none 也算写了）。</summary>
+	private static bool IsDeclaredForDisplay(FeatureId feature)
+	{
+		(string Channel, string[] Implemented) described = DeclarationGate.Describe(feature);
+		return described.Channel != null && DeclarationRuntime.ChannelOf(described.Channel).Length > 0;
+	}
 	/// <summary>明确支持/不支持时收敛，Unknown 时回退旧判据。</summary>
 	internal static bool ResolveSupportOrLegacy(FeatureId feature, MechrevoHw? hw, bool legacySupport)
 	{
 		try
 		{
+			// 灯光类：非同行系（宝龙达有自己的路由，不受这条约束）必须显式声明支持才显示，
+			// 未声明一律不显示 —— 声明表是这类机型唯一的依据。
+			if (hw != null && !hw.IsTongfangFamily && !hw.UsesBaolongda && IsLightFeature(feature) && !IsDeclaredForDisplay(feature))
+			{
+				Logger.WriteLineIfChanged("gate-light-nodecl:" + feature, "[gate] " + feature + " · 非同方系且声明表未写通道 ⇒ 不显示");
+				return false;
+			}
 			return Resolve(Get(feature, hw), legacySupport);
 		}
 		catch (Exception ex)
@@ -54,6 +92,25 @@ internal static class FeatureGate
 		return legacySupport;
 	}
 
+	/// <summary>功能 → 声明表里的通道键（没登记的返回空串）。</summary>
+	private static string FeatureKeyOf(FeatureId feature)
+	{
+		return feature switch
+		{
+			FeatureId.FanCurve => "fanCurve",
+			FeatureId.FanBoost => "fanBoost",
+			FeatureId.ChargeLimit => "chargeLimit",
+			FeatureId.Lightbar => "lightbar",
+			FeatureId.LogoLight => "logoLight",
+			FeatureId.GpuModeSwitch => "gpuModeSwitch",
+			FeatureId.GpuHotSwap => "gpuHotSwap",
+			FeatureId.SyncLight => "syncLight",
+			FeatureId.HingeLight => "hingeLight",
+			FeatureId.IgpuOnly => "igpuOnly",
+			_ => ""
+		};
+	}
+
 	private static bool IsReportedOnly(string[] sources)
 	{
 		foreach (string source in sources)
@@ -73,6 +130,15 @@ internal static class FeatureGate
 		BackendKind backend = facts.Backend == BackendKind.None && facts.DeclaredBackend != BackendKind.None
 			? facts.DeclaredBackend
 			: facts.Backend;
+		// 声明表优先，且必须在「后端是否可用/是否登记」之前：
+		// 表里明确写了本机没有这条路 ⇒ 直接判不支持，不让后端缺失或旧判据把它盖回来。
+		string declaredKey = FeatureKeyOf(feature);
+		if (declaredKey.Length > 0
+			&& DeclarationRuntime.FeatureBlocked(declaredKey, "ec", "gcu", "wmi-mailbox", "wmi-white", "local"))
+		{
+			return new FeatureDecision(feature, FeatureAvailability.Unsupported, backend,
+				BackendChannel.None, "声明表：本机无此通道", new[] { "manifest:" + declaredKey });
+		}
 		if (backend == BackendKind.None)
 		{
 			return new FeatureDecision(feature, FeatureAvailability.Unknown, BackendKind.None,
@@ -94,6 +160,7 @@ internal static class FeatureGate
 			}
             FeatureDecision decided = new FeatureDecision(feature, featureDeclaration.State, backend,
 				featureDeclaration.Channel, featureDeclaration.Reason, featureDeclaration.Sources);
+
             // 后端声明 Unknown 时，先看本地通道探测（同一功能可能由本地 HID/EC 通道提供）。
             if (decided.State == FeatureAvailability.Unknown)
             {
@@ -320,14 +387,13 @@ internal static class FeatureGate
 		Check(lines, "baolongda-no-localdimming", Facts(BackendKind.BaolongdaWmi),
 			new FeatureProbe(false, true, false, null, false),
 			FeatureAvailability.Unsupported, BackendChannel.None, FeatureId.LocalDimming);
-        // 宝龙达机型没有联网校色通道 ⇒ 声明 Unsupported（其它四路为 Supported/Local）。
-        Check(lines, "baolongda-none-calibration", Facts(BackendKind.BaolongdaWmi),
+        // 宝龙达没有联网校色通道，但本地 ICC 通道可用 ⇒ 声明 Supported / Local（自定义校色不封死）。
+        Check(lines, "baolongda-local-calibration", Facts(BackendKind.BaolongdaWmi),
             new FeatureProbe(false, false, false, null, false),
-            FeatureAvailability.Unsupported, BackendChannel.None, FeatureId.ColorCalibration);
-        // 联网校色：星耀 / UMI / 同方 / 无界四路都有，宝龙达没有。
-        Check(lines, "baolongda-no-calibration", Facts(BackendKind.BaolongdaWmi),
+            FeatureAvailability.Supported, BackendChannel.Local, FeatureId.ColorCalibration);
+        Check(lines, "baolongda-local-calibration-no-probe", Facts(BackendKind.BaolongdaWmi),
             new FeatureProbe(false, false, false, null, false),
-            FeatureAvailability.Unsupported, BackendChannel.None, FeatureId.ColorCalibration);
+            FeatureAvailability.Supported, BackendChannel.Local, FeatureId.ColorCalibration);
         Check(lines, "nuc-calibration-local", Facts(BackendKind.NucUmiLocal),
             new FeatureProbe(false, false, false, null, false),
             FeatureAvailability.Supported, BackendChannel.Local, FeatureId.ColorCalibration);
@@ -364,6 +430,8 @@ internal static class FeatureGate
 			FeatureAvailability.Unknown, BackendChannel.None);
 		Check(lines, "ec-unprobed", Facts(BackendKind.TongfangEc), new FeatureProbe(false, false, false, null, null),
 			FeatureAvailability.Unknown, BackendChannel.None);
+		Check(lines, "gcu-fancurve-connected-without-table", Facts(BackendKind.TongfangGcu), new FeatureProbe(true, false, false, null, false),
+			FeatureAvailability.Supported, BackendChannel.Gcu, FeatureId.FanCurve);
 		Check(lines, "ec-fancurve", Facts(BackendKind.TongfangEc), new FeatureProbe(false, false, false, null, false),
 			FeatureAvailability.Supported, BackendChannel.Local, FeatureId.FanCurve);
 		Check(lines, "nuc-fancurve", Facts(BackendKind.NucUmiLocal), new FeatureProbe(false, false, false, null, false),

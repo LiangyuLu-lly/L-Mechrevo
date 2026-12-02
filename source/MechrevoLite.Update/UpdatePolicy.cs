@@ -184,6 +184,11 @@ internal static class UpdatePolicy
 				return true;
 			}
 		}
+		if (Uri.TryCreate(UpdateChecker.BaseUrl, UriKind.Absolute, out Uri? configuredServer)
+			&& string.Equals(uri.Host, configuredServer.Host, StringComparison.OrdinalIgnoreCase))
+		{
+			return true;
+		}
 		return false;
 	}
 

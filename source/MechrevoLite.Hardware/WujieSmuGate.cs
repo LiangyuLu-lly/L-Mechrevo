@@ -112,6 +112,54 @@ internal static class WujieSmuGate
 		}
 	}
 
+	/// <summary>⭐ 宝龙达 T14 模具（板号/型号带 WUJIE14 或 T140/T141）。</summary>
+	internal static bool IsT14Machine()
+	{
+		try
+		{
+			return T14Mold.IsMold(out string _);
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// ⭐ T14 模具 AMD APU **窄判据**：T14 + AMD + 无 NVIDIA 独显（不含 SMU 就绪）。
+	/// <para>与 <see cref="IsWujieApu" /> **互斥**：T14 只借 SMU 自定义这一条链路，
+	/// ⛔ 不打开无界专属的风扇 EC／EC 限充／键盘（那套 EC 地址在本模具上不存在）。</para>
+	/// </summary>
+	internal static bool IsT14AmdApu()
+	{
+		try
+		{
+			if (!IsT14Machine())
+			{
+				return false;
+			}
+			WujieSmuVerdict verdict = Evaluate();
+			return verdict.IsAmd && !verdict.HasNvidia;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	/// <summary>⭐ T14 AMD 且 SMU 通路可用 ⇒ 允许「SMU 自定义」。</summary>
+	internal static bool IsT14SmuAllowed()
+	{
+		try
+		{
+			return IsT14AmdApu() && SmuAvailability.IsReady;
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
 	/// <summary>
 	/// ⭐ 只读诊断日志（去重）：星耀 AMD 平台才打印，便于实测确认「SMU 自定义」是否开放；
 	/// ⛔ 不改变任何能力/不写硬件。
@@ -222,6 +270,14 @@ internal static class WujieSmuGate
 		string hitField;
 		string hitValue;
 		bool isWujie = IsWujieMachine(model, family, sku, board, out hitField, out hitValue);
+		// T14 模具的机型名里也带 WUJIE，但它没有同方那套 EC 通道：
+		// 若按无界处理会打开无界专属的风扇 EC/限充/键盘，按同方地址写到别的寄存器上。
+		if (isWujie && IsT14Machine())
+		{
+			isWujie = false;
+			hitField = "";
+			hitValue = "";
+		}
 		string cpuName = "";
 		string cpuVendorRaw = "";
 		bool isAmd = false;

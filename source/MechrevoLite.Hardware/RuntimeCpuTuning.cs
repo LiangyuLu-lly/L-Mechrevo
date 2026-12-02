@@ -13,19 +13,10 @@ using PawnIO;
 
 namespace MechrevoLite.Hardware;
 
-// 2026-10-05 step7A: ported from upstream 0.290.6 (清单 A-29, AMD branch only).
-// 2026-10-10 intel（⑦B，实测现象「intel功能合并」）：**Intel 分支合并完成** —— 这里不再是留桩。
-//   * 外部模块 PawnIO\LMechrevo.IntelMSR.bin（PawnIO 模块）
-//     （见 source\L-Mechrevo.csproj），由 PawnIO\IntelOcMailbox.cs 载入并读写 MSR 0x150 的 OC 邮箱；
-//   * 只碰 domain 0（core）/ 2（cache）：Probe 读能力与当前值，Apply 写电压偏移(-150..0 mV)/倍频，
-//     Restore 写回**探针第一次成功读到的基线**；倍频只在**非混合架构**上给（IsHybrid()==false）；
-//   * A-31/A-32 的三态收口已落地：Intel 的写入必须**回读一致**才算 Verified=true
-//     （WriteVerified），否则是 Accepted/失败，UI 会说清"固件可能拒绝降压"（CpuTuneIntelReady）。
-//   * 被固件拒绝过的选项进 `_denied`（本会话不再开放，CanWrite:false）。
-// ⚠️ 本机是 AMD 8745H：Intel 分支在本机**永远不会执行**，需要 Intel 真机才能验证（清单见修改日志）。
+// Intel 电压偏移只在手动调节中使用，按核心/缓存域检测能力并回读确认。
 // CO/OC/power 通路调用的是派生自 g-helper / ZenStates-Core / RyzenAdj 的 SMU 命令表（来源见
 // source\PawnIO\RyzenSmuService.cs 头部与 ATTRIBUTION-CO-ADDENDUM.md）。本文件本身不新增任何 SMU 命令 ID。
-internal sealed class RuntimeCpuTuning : IDisposable
+internal sealed partial class RuntimeCpuTuning : IDisposable
 {
 	internal static readonly object SyncRoot = new object();
 
@@ -60,11 +51,14 @@ internal sealed class RuntimeCpuTuning : IDisposable
 	// ---------------------------------------------------------------------------------------
 	internal const string ForceEntryEnvironmentVariable = "LMECHREVO_FORCE_CPU_TUNING";
 
-	/// <summary>
-	/// 英特尔 CPU 调节总开关（临时屏蔽）：不加载 PawnIO IntelMSR、不读/写 OC 邮箱，
-	/// 让 Intel XTU 独占 MSR 0x150。AMD CO/FMax 路径不受影响。
-	/// </summary>
-	internal const bool IntelCpuTuningDisabled = true;
+	internal const int IntelVoltageMinMv = -150;
+	internal const int IntelVoltageMaxMv = 0;
+
+	private static readonly (string Id, string LabelKey, int Domain, string SaveKey)[] IntelVoltageOptions =
+	[
+		("intel-core", "CpuTuneCore", 0, "cpu_intel_voltage_core_mv"),
+		("intel-cache", "CpuTuneCache", 2, "cpu_intel_voltage_cache_mv")
+	];
 
 	private static bool? _forceEntry;
 
@@ -154,17 +148,24 @@ internal sealed class RuntimeCpuTuning : IDisposable
 		}
 	}
 
-	internal CpuTuningProbe Probe()
+	internal CpuTuningProbe Probe() => ProbeCore(intelVoltagePanel: false);
+
+	internal CpuTuningProbe ProbeIntelVoltage() => ProbeCore(intelVoltagePanel: true);
+
+	private CpuTuningProbe ProbeCore(bool intelVoltagePanel)
 	{
 		lock (SyncRoot)
 		{
+			if (IsIntel() != intelVoltagePanel)
+			{
+				return new CpuTuningProbe(CpuInfo.Name, "CpuTuneUnsupported",
+					"Intel voltage controls require the Intel CPU tuning panel.", []);
+			}
 			List<CpuTuningOption> optionList = new List<CpuTuningOption>();
 			List<string> detailList = new List<string>();
-			if (IntelCpuTuningDisabled && CpuVendor.IsIntel)
+			if (intelVoltagePanel && CheckIntelVoltageAvailability(out string xtuDetail) is string blockedStatus)
 			{
-				return Store("CpuTuneDisabled",
-					"Intel CPU tuning is temporarily disabled: LM does not load IntelMSR or send any Intel MSR/OC command, so Intel XTU can own MSR 0x150.",
-					optionList);
+				return Store(blockedStatus, xtuDetail, optionList);
 			}
 			// 2026-10-10 fmax: 每次探针都从"没有 FMax 结论"重新开始 —— 上次的结论不能跨探针存活
 			// （否则"驱动被卸载后重探"会继续显示上一次的回读值）。
@@ -185,7 +186,7 @@ internal sealed class RuntimeCpuTuning : IDisposable
 						_ => "CpuTuneProbeFailed", 
 					}, connectResult.ToString(), optionList);
 				}
-				if (CpuInfo.IsAMD)
+				if (!intelVoltagePanel && CpuInfo.IsAMD)
 				{
 					RyzenSmuService? smu = _smu;
 					if (smu == null || !smu.IsInitialized)
@@ -361,67 +362,49 @@ internal sealed class RuntimeCpuTuning : IDisposable
 					}
 					return Store(statusKey, text2, optionList);
 				}
-				if (!IsIntel())
+				if (!intelVoltagePanel)
 				{
 					return Store("CpuTuneUnsupported", "Unknown CPU vendor", optionList);
 				}
-				// ==================================================================================
-				// 2026-10-10 intel（⑦B，实测现象「intel功能合并」）：**Intel 分支**（替换原 step-7B 留桩）。
-				//
-				// 逐字对齐旧版（旧版 `RuntimeCpuTuning.Probe` 的 Intel 段）：
-				//   1) 惰性载入外部 PawnIO\LMechrevo.IntelMSR.bin（签名模块；载入失败 -> CpuTuneProbeFailed）；
-				//   2) 对 domain 0（core）/ 2（cache）各探一次：Probe() 读能力(命令 1) + 当前值(命令 16)；
-				//      * intel-core / intel-cache —— 电压偏移，范围 -150..0 mV；CanWrite 还要看
-				//        VoltageSupported **且** 本会话没被固件拒过（_denied）；
-				//      * intel-ratio —— 倍频，范围 8..MaximumRatio；**非混合架构**才给（IsHybrid()==false）；
-				//   3) 任一选项可写 -> CpuTuneIntelReady（文案里明说"固件仍可能拒绝降压"），
-				//      否则 -> CpuTuneUnsupported（Detail 逐 domain 写明 capabilities/ratio，读失败的那条也带上原因）。
-				// ⚠️ 这一段在本机（AMD 8745H）**永远不会执行**；没有 Intel 真机就无法验证任何一步。
-				// ==================================================================================
 				if (_intel == null)
 				{
 					using Stream stream = PawnIOModuleLoader.Open("LMechrevo.IntelMSR.bin")
 						?? throw new IOException("IntelMSR.bin missing");
 					using MemoryStream memoryStream = new MemoryStream();
 					stream.CopyTo(memoryStream);
+					if (CheckIntelVoltageAvailability(out xtuDetail) is string loadBlockedStatus)
+					{
+						return Store(loadBlockedStatus, xtuDetail, optionList);
+					}
 					if (!_io.LoadModule(memoryStream.ToArray()))
 					{
 						return Store("CpuTuneProbeFailed", "Signed IntelMSR module rejected", optionList);
 					}
 					_intel = new IntelOcMailbox(_io.Execute);
 				}
-				int[] domains = new int[2] { 0, 2 };
-				foreach (int domain in domains)
+				foreach (var (id, labelKey, domain, _) in IntelVoltageOptions)
 				{
-					string optionId = ((domain == 0) ? "intel-core" : "intel-cache");
 					try
 					{
-						IntelOcDomain intelDomain = _intel.Probe(domain);
-						optionList.Add(new CpuTuningOption(optionId, (domain == 0) ? "CpuTuneCore" : "CpuTuneCache",
-							-150m, 0m, "mV", intelDomain.OffsetMv,
-							intelDomain.VoltageSupported && !_denied.Contains(optionId)));
-						if (domain == 0 && !IsHybrid() && intelDomain.RatioSupported)
-						{
-							// 倍频只写 domain 0；混合架构（P/E 核）上旧版也不提供这一项。
-							optionList.Add(new CpuTuningOption("intel-ratio", "CpuTuneRatio", 8m, intelDomain.MaximumRatio, "x",
-								intelDomain.Ratio, !_denied.Contains("intel-ratio")));
-						}
-						detailList.Add($"domain {domain}: capabilities=0x{intelDomain.Capabilities:X}, ratio={intelDomain.Ratio}/{intelDomain.MaximumRatio}"
-							+ $", offset={intelDomain.OffsetMv:F3} mV, voltageSupported={intelDomain.VoltageSupported}, ratioSupported={intelDomain.RatioSupported}");
+						IntelOcDomain value = _intel.Probe(domain);
+						optionList.Add(new CpuTuningOption(id, labelKey, IntelVoltageMinMv, IntelVoltageMaxMv,
+							"mV", value.OffsetMv, value.VoltageSupported && !_denied.Contains(id)));
+						detailList.Add($"{id}: offset={value.OffsetMv:F3} mV, voltageSupported={value.VoltageSupported}");
 					}
 					catch (Exception ex)
 					{
-						// 单个 domain 探失败不影响另一个（与旧版一致：只把原因写进 Detail）。
-						detailList.Add($"domain {domain}: {ex.Message}");
+						detailList.Add($"{id}: {ex.Message}");
 					}
 				}
-				detailList.Add($"hybrid architecture: {IsHybrid()} (ratio option is offered only when false)");
 				if (_denied.Count > 0)
 				{
 					detailList.Add("Firmware rejected in this session: " + string.Join(", ", _denied));
 				}
-				return Store(optionList.Any((CpuTuningOption o) => o.CanWrite) ? "CpuTuneIntelReady" : "CpuTuneUnsupported",
-					string.Join(Environment.NewLine, detailList), optionList);
+				int writable = optionList.Count(option => option.CanWrite);
+				string intelStatus = writable == IntelVoltageOptions.Length ? "CpuTuneIntelReady"
+					: writable > 0 ? "CpuTuneIntelPartial"
+					: optionList.Count == 0 ? "CpuTuneProbeFailed" : "CpuTuneUnsupported";
+				return Store(intelStatus, string.Join(Environment.NewLine, detailList), optionList);
 			}
 			catch (Exception ex)
 			{
@@ -429,6 +412,16 @@ internal sealed class RuntimeCpuTuning : IDisposable
 				return Store("CpuTuneProbeFailed", ex.Message, optionList);
 			}
 		}
+	}
+
+	private static string? CheckIntelVoltageAvailability(out string detail)
+	{
+		return IntelTuningConflict.Check(out detail) switch
+		{
+			IntelXtuState.Stopped => null,
+			IntelXtuState.Running => "CpuTuneIntelInUse",
+			_ => "CpuTuneIntelXtuUnknown"
+		};
 	}
 
 	private CpuTuningProbe Store(string key, string detail, List<CpuTuningOption> options)
@@ -649,9 +642,9 @@ internal sealed class RuntimeCpuTuning : IDisposable
 	{
 		lock (SyncRoot)
 		{
-			if (IntelCpuTuningDisabled && CpuVendor.IsIntel)
+			if (IsIntel())
 			{
-				return new CpuTuningResult(Success: false, Verified: false, "Intel CPU tuning is disabled (XTU owns MSR 0x150); no command sent.");
+				return new CpuTuningResult(false, false, "FMax is available only on supported AMD CPUs.");
 			}
 			CpuFMaxProbe? fmax = _fmax;
 			if (fmax == null)
@@ -738,9 +731,14 @@ internal sealed class RuntimeCpuTuning : IDisposable
 	{
 		lock (SyncRoot)
 		{
-			if (IntelCpuTuningDisabled && CpuVendor.IsIntel)
+			bool intelOption = id is "intel-core" or "intel-cache";
+			if ((intelOption && !IsIntel()) || (IsIntel() && !intelOption))
 			{
-				return new CpuTuningResult(Success: false, Verified: false, "Intel CPU tuning is disabled (XTU owns MSR 0x150); no command sent.");
+				return new CpuTuningResult(false, false, "The requested tuning option does not match the CPU vendor.");
+			}
+			if (intelOption && CheckIntelVoltageAvailability(out string intelBlocked) != null)
+			{
+				return new CpuTuningResult(false, false, intelBlocked);
 			}
 			CpuTuningOption? cpuTuningOption = _probe?.Options.FirstOrDefault((CpuTuningOption o) => o.Id == id);
 			// 失败原因分开说：以前四类情况共用一句英文，用户只看到「超出范围」，不知道是哪一条不满足。
@@ -748,7 +746,7 @@ internal sealed class RuntimeCpuTuning : IDisposable
 			{
 				return new CpuTuningResult(Success: false, Verified: false, "本机没有这一项（未探测到 SMU 能力，或当前代号不支持）。");
 			}
-			if (!cpuTuningOption.CanWrite)
+			if (!cpuTuningOption.CanWrite || (intelOption && _denied.Contains(id)))
 			{
 				return new CpuTuningResult(Success: false, Verified: false, $"本机不支持写入这一项（{id}）：该 SKU 被锁或没有可用的写入命令。");
 			}
@@ -774,35 +772,16 @@ internal sealed class RuntimeCpuTuning : IDisposable
 			bool flag = _changed.Contains(id);
 			try
 			{
-				_changed.Add(id);
-				if (id.StartsWith("intel-", StringComparison.Ordinal))
+				if (intelOption && _intel == null)
 				{
-					// ==============================================================================
-					// 2026-10-10 intel（⑦B）：Intel 写入路径（旧版 0.290.6 的 Intel 段，逐字对齐）。
-					//   * intel-core  -> domain 0 的电压偏移；intel-cache -> domain 2 的电压偏移；
-					//   * intel-ratio -> domain 0 的倍频（offsetMv=null）。
-					//   * ⚠️ 写入必须**回读一致**（IntelOcMailbox.WriteVerified）才走到下一行；
-					//     失败会抛异常，由下面的 catch 按 A-31/A-32 收口：
-					//       Data["MailboxWriteRejected"]     -> 进 _denied（本会话该选项不再可写）
-					//       Data["PreviousValueUnchanged"]   -> 若原本没记过"已改动"就撤掉（不误报已改）
-					//   * Verified:true 是**有依据**的（WriteVerified 已确认回读 == 期望值），
-					//     所以 UI 的「已应用，回读一致」这句在 Intel 上是真的；
-					//     ⚠️ AMD 侧 Verified:false（SMU 只表示"接受命令"）—— 两边的三态语义见 CpuTuningResult。
-					// ==============================================================================
-					if (_intel == null)
-					{
-						return new CpuTuningResult(Success: false, Verified: false, "Intel OC mailbox is not open; run Detect first.");
-					}
-					IntelOcDomain intelDomain;
-					if (id == "intel-ratio")
-					{
-						intelDomain = _intel.Apply(0, null, (int)value);
-					}
-					else
-					{
-						intelDomain = _intel.Apply((id == "intel-core") ? 0 : 2, value);
-					}
-					return new CpuTuningResult(Success: true, Verified: true, ((id == "intel-ratio") ? $"{intelDomain.Ratio}x" : $"{intelDomain.OffsetMv:F3} mV") + $" (domain {intelDomain.Id}, readback 0x{intelDomain.Value:X8})");
+					return new CpuTuningResult(false, false, "Intel OC mailbox is not open; refresh the voltage panel first.");
+				}
+				_changed.Add(id);
+				if (intelOption)
+				{
+					int domain = id == "intel-core" ? 0 : 2;
+					IntelOcDomain applied = _intel!.Apply(domain, offsetMv: value);
+					return new CpuTuningResult(true, true, $"{id}: {applied.OffsetMv:F3} mV (readback verified)");
 				}
 				if (id == "amd-co")
 				{
@@ -828,48 +807,58 @@ internal sealed class RuntimeCpuTuning : IDisposable
 		}
 	}
 
+	private CpuTuningResult RestoreIntelVoltageLocked()
+	{
+		if (!IntelVoltageOptions.Any(option => _changed.Contains(option.Id)))
+		{
+			return new CpuTuningResult(true, true, "No Intel voltage offsets changed in this session.");
+		}
+		if (CheckIntelVoltageAvailability(out string intelBlocked) != null)
+		{
+			return new CpuTuningResult(false, false, intelBlocked);
+		}
+		if (_intel == null)
+		{
+			return new CpuTuningResult(false, false, "The original Intel voltage offsets are unavailable.");
+		}
+		bool restored = true;
+		List<string> details = new List<string>();
+		foreach (var (id, _, domain, _) in IntelVoltageOptions)
+		{
+			if (!_changed.Contains(id))
+			{
+				continue;
+			}
+			try
+			{
+				_intel.RestoreOffset(domain);
+				_changed.Remove(id);
+				details.Add(id + ": original offset restored (readback verified)");
+			}
+			catch (Exception ex)
+			{
+				restored = false;
+				details.Add(id + ": " + ex.Message);
+			}
+		}
+		return new CpuTuningResult(restored, restored, string.Join(Environment.NewLine, details));
+	}
+
 	internal CpuTuningResult Restore()
 	{
 		lock (SyncRoot)
 		{
-			if (IntelCpuTuningDisabled && CpuVendor.IsIntel)
+			if (IsIntel())
 			{
-				return new CpuTuningResult(Success: false, Verified: false, "Intel CPU tuning is disabled (XTU owns MSR 0x150); no command sent.");
+				return RestoreIntelVoltageLocked();
 			}
 			List<string> list = new List<string>();
-			// 2026-10-10 intel（⑦B）：Intel 的两个 domain 各只恢复一次（intel-core / intel-ratio 同属
-			// domain 0，重复调 Restore 只是多发一遍同样的写回，没必要）。
-			HashSet<string> intelRestored = new HashSet<string>();
 			bool verified = true;
 			string[] array = _changed.ToArray();
 			foreach (string text in array)
 			{
 				try
 				{
-					if (text.StartsWith("intel-", StringComparison.Ordinal))
-					{
-						// =========================================================================
-						// 2026-10-10 intel（⑦B）：Intel 恢复路径（旧版 0.290.6 的 Intel 段，逐字对齐）。
-						//   * 写回的是 **IntelOcMailbox 里探针第一次成功读到的基线**（Probe 时 TryAdd），
-						//     不是"猜测的默认值"；
-						//   * domain 0（core，含倍频）与 domain 2（cache）各恢复一次；
-						//   * 写回同样走 WriteVerified（回读一致才算成功），失败照实记进结论；
-						//   * `verified` 保持 true —— Intel 的恢复是真回读校验过的（与 AMD 侧相反）。
-						// ⚠️ Restore 用的 `_intel` 必须是同一次 Probe 的对象（基线存在它里面）；
-						//    本会话没探过（_intel == null）就无法恢复，照实报错。
-						// =========================================================================
-						if (_intel == null)
-						{
-							throw new InvalidOperationException("Intel OC mailbox is not open; the captured baseline is unavailable.");
-						}
-						string domainName = ((text == "intel-cache") ? "cache" : "core");
-						if (intelRestored.Add(domainName))
-						{
-							_intel.Restore((domainName == "cache") ? 2 : 0);
-						}
-						_changed.Remove(text);
-						continue;
-					}
 					verified = false;
 					SmuStatus smuStatus;
 					if (text == "amd-co")
@@ -1130,9 +1119,9 @@ internal sealed class RuntimeCpuTuning : IDisposable
 	{
 		lock (SyncRoot)
 		{
-			if (IntelCpuTuningDisabled && CpuVendor.IsIntel)
+			if (IsIntel())
 			{
-				return new CpuTuningResult(Success: false, Verified: false, "Intel CPU tuning is disabled (XTU owns MSR 0x150); no command sent.");
+				return new CpuTuningResult(false, false, "Curve Optimizer is available only on supported AMD CPUs.");
 			}
 			if (!EnsurePerCoreWrite(out CpuTuningOption option, out string reason))
 			{
@@ -1380,6 +1369,10 @@ internal sealed class RuntimeCpuTuning : IDisposable
 	{
 		lock (SyncRoot)
 		{
+			if (IsIntel())
+			{
+				return ResetIntelVoltageLocked();
+			}
 			Stopwatch stopwatch = Stopwatch.StartNew();
 			List<string> notes = new List<string>();
 			bool success = true;
@@ -1434,55 +1427,7 @@ internal sealed class RuntimeCpuTuning : IDisposable
 				}
 				notes.Add($"fixed/limited clock exited (DisableOc -> {clockStatus})");
 			}
-			// ==================================================================================
-			// 2026-10-10 intel（⑦B）：Intel 的恢复（「重置」按钮在 Intel 上**唯一**的落点）。
-			//
-			// 上面 CO / 固定频率两段都带 `_changed.Contains("amd-…")` 前提，Intel 上恒为假 ⇒ 一条
-			// SMU 命令都不会发；下面 FMax 那段也被 `_fmax == null`（非 AMD 恒 null）挡住。
-			// 所以 Intel 的恢复必须**自己一段**（与 Restore() 的 Intel 分支同一套语义、同一份基线）：
-			//   * 取 `_changed` 里 `intel-*` 的条目，映射到 domain（core=0 / cache=2，倍频也在 domain 0），
-			//     每个 domain 只写回一次（`intel-*` 与 `intel-cache` 同理）；
-			//   * 写回的是 **IntelOcMailbox 探针第一次成功读到的基线**（Probe 时 TryAdd，不是猜的默认值），
-			//     并且同样走 WriteVerified（回读一致才算成功）—— 所以这里 `verified` 保持为真；
-			//   * 成功一个移除一个；失败把原因写进 notes 并把整次「重置」判为失败（绝不伪报成功）；
-			//   * 本会话根本没动过 Intel 选项（`_changed` 里没有 intel-*）-> 一条命令都不发（"重置"不该
-			//     动它没动过的东西），此时不对 `verified` 下任何新结论。
-			// ==================================================================================
-			string[] intelIds = _changed.Where((string id) => id.StartsWith("intel-", StringComparison.Ordinal)).ToArray();
-			if (intelIds.Length > 0)
-			{
-				if (_intel == null)
-				{
-					success = false;
-					verified = false;
-					notes.Add("Intel tuning reset failed: the OC mailbox is not open, so the captured baseline is unavailable (no command sent)");
-				}
-				else
-				{
-					HashSet<string> restoredDomains = new HashSet<string>();
-					foreach (string intelId in intelIds)
-					{
-						string domainName = ((intelId == "intel-cache") ? "cache" : "core");
-						try
-						{
-							if (restoredDomains.Add(domainName))
-							{
-								_intel.Restore((domainName == "cache") ? 2 : 0);
-								Logger.WriteLine($"[cpu-intel] reset: domain {(domainName == "cache" ? 2 : 0)} ({domainName}) restored to the captured baseline (read-back verified)");
-							}
-							_changed.Remove(intelId);
-							notes.Add($"Intel {intelId} -> restored to the captured baseline (domain {domainName}, read-back verified)");
-						}
-						catch (Exception ex)
-						{
-							success = false;
-							verified = false;
-							notes.Add($"Intel {intelId} restore failed: {ex.Message}");
-							Logger.WriteLine($"[cpu-intel] reset failed for {intelId}: {ex}");
-						}
-					}
-				}
-			}
+
 			// ==================================================================================
 			// 2026-10-10 fmax-persist（用户决定③「点重置都是恢复默认」）：FMax 也恢复为
 			// **记录到的原值**（cpu_fmax_baseline）。四档，每一档都如实写进结论：
@@ -1721,6 +1666,13 @@ internal sealed class RuntimeCpuTuning : IDisposable
 			//     并写日志 + 一次轻量提示；正常/首次运行则照常走下面的能力检查。
 			// ----------------------------------------------------------------------------------
 			CpuCoShutdownVerdict guard = CpuCoAutoApplyGuard.EvaluateForThisBoot();
+			if (IsIntel())
+			{
+				CpuTuningResult result = AutoApplyIntelVoltage(guard, simulate);
+				LastAutoApplyDetail = result.Detail;
+				Logger.WriteLine("[cpu-intel-voltage] startup auto-apply: " + result.Detail);
+				return result;
+			}
 			bool switchOn = AppConfig.Is(PerCoreAutoApplyKey);
 			Logger.WriteLine($"[cpu-co] startup auto-apply: shutdown guard = {CpuCoAutoApplyGuard.Name(guard)} ({CpuCoAutoApplyGuard.Describe(guard)})");
 			if (guard == CpuCoShutdownVerdict.Abnormal)
@@ -1749,15 +1701,6 @@ internal sealed class RuntimeCpuTuning : IDisposable
 				LastAutoApplyDetail = "auto-apply is off (cpu_co_auto_apply)";
 				Logger.WriteLine("[cpu-co] startup auto-apply: OFF (cpu_co_auto_apply); nothing written");
 				return new CpuTuningResult(Success: false, Verified: false, "auto-apply is off.");
-			}
-			// Intel 的开机自动应用只有 AMD 的每核 CO / FMax 两类，Intel 没有对应项。
-			// 这里提前返回，避免开机就加载 PawnIO IntelMSR 模块、占用 MSR 0x150 OC 邮箱，
-			// 否则 Intel XTU 启动时会被 LM 抢先占用而打不开。
-			if (CpuVendor.IsIntel)
-			{
-				LastAutoApplyDetail = "Intel CPU: per-core CO/FMax auto-apply is AMD-only; skipped before opening PawnIO/IntelMSR.";
-				Logger.WriteLine("[cpu-co] startup auto-apply: Intel CPU ⇒ 跳过（不加载 PawnIO IntelMSR，避免与 Intel XTU 冲突）");
-				return new CpuTuningResult(Success: false, Verified: false, "Intel CPU: auto-apply not applicable; PawnIO/IntelMSR not opened.");
 			}
 			Stopwatch stopwatch = Stopwatch.StartNew();
 			Logger.WriteLine($"[cpu-co] startup auto-apply: ON{(simulate ? " (SIMULATE, --yes not given)" : "")}; checking capability before touching the SMU");

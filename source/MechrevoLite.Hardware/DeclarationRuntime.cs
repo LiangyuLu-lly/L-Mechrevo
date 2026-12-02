@@ -21,6 +21,58 @@ internal static class DeclarationRuntime
 
 	private static string _reason = "";
 
+	private static bool _conservative;
+
+	/// <summary>
+	/// 保守模式：机型没进声明表、也不属于任何已知家族 ⇒ 写入类功能默认当作没有。
+	/// <para>已知家族（同方族 / 星耀 / 无界 / 宝龙达 T14 / MIFS）本来就在支持范围内，不受影响。</para>
+	/// </summary>
+	internal static bool ConservativeMode
+	{
+		get
+		{
+			EnsureResolved();
+			return _conservative;
+		}
+	}
+
+	/// <summary>写入类功能的键（保守模式下默认判为没有）。</summary>
+	internal static bool IsWriteFeatureKey(string feature)
+	{
+		switch (feature)
+		{
+			case "fanCurve":
+			case "fanBoost":
+			case "chargeLimit":
+			case "logoLight":
+			case "lightbar":
+			case "hingeLight":
+			case "syncLight":
+			case "gpuModeSwitch":
+			case "gpuHotSwap":
+			case "igpuOnly":
+			case "winkey":
+			case "fnkey":
+			case "usbCharge":
+			case "acRecovery":
+				return true;
+			default:
+				return false;
+		}
+	}
+
+	/// <summary>这台机器是否属于已知家族（有后端支撑、不是靠猜的同方兜底）。</summary>
+	private static bool IsKnownFamily(MachineIdentity identity)
+	{
+		return identity.TongfangFamily
+			|| identity.Xingyao14Family
+			|| identity.Xingyao15Family
+			|| identity.WujieLnlFamily
+			|| identity.BaolongdaT14Family
+			|| identity.WujieBoard != WujieBoardKind.None
+			|| identity.MifsClassPresent;
+	}
+
 	/// <summary>本机命中的声明；未声明为 null。</summary>
 	internal static MachineManifest Manifest
 	{
@@ -58,6 +110,13 @@ internal static class DeclarationRuntime
 	/// </summary>
 	internal static bool FeatureBlocked(string feature, params string[] supportedChannels)
 	{
+		// 保守模式：没适配过的机型，写入类功能一律拒绝（只读遥测、Windows 本地通道不受影响）。
+		if (IsWriteFeatureKey(feature) && ConservativeMode)
+		{
+			Logger.WriteLineIfChanged("model-manifest-conservative-" + feature,
+				"[model-manifest] " + feature + " · 未适配机型保守模式 ⇒ 拒绝执行，未写任何寄存器");
+			return true;
+		}
 		ChannelDecision decision = Decide(feature, supportedChannels);
 		if (!decision.Blocks)
 		{
@@ -98,6 +157,24 @@ internal static class DeclarationRuntime
 	/// 取某功能的字符串参数（如限充的档位方案名）：声明表里写了就返回声明值，没写/没有声明就返回 null。
 	/// <para>⚠️ 只读：不写 EC、不写配置。</para>
 	/// </summary>
+	/// <summary>取某功能在本机声明表里绑定的通道名；未声明/没有声明表时返回空串。</summary>
+	internal static string ChannelOf(string feature)
+	{
+		try
+		{
+			EnsureResolved();
+			if (_manifest != null && _manifest.TryGetChannel(feature, out ChannelBinding binding))
+			{
+				return binding.Channel ?? string.Empty;
+			}
+		}
+		catch (Exception ex)
+		{
+			Logger.WriteLine("[model-manifest] 读取通道名失败，按未声明处理：" + ex.Message);
+		}
+		return string.Empty;
+	}
+
 	internal static string? Param(string feature, string key)
 	{
 		try
@@ -165,9 +242,19 @@ internal static class DeclarationRuntime
 			{
 				MachineIdentity machineIdentity = MachineIdentity.Collect();
 				ModelRegistryData modelRegistryData = ModelRegistryData.Load();
-				_manifest = modelRegistryData.MatchManifest(machineIdentity.Board, machineIdentity.Model, machineIdentity.ProjectId, out string reason);
+				_manifest = modelRegistryData.MatchManifest(machineIdentity.Board, machineIdentity.Model,
+					machineIdentity.ProjectId, machineIdentity.Bios, out string reason);
 				_reason = reason ?? "no-match";
+				_conservative = _manifest == null && !IsKnownFamily(machineIdentity);
 				Logger.WriteLine("[model-manifest] 本机声明=" + ((_manifest == null) ? "未命中" : _manifest.Id) + " reason=" + _reason);
+				if (_conservative)
+				{
+					Logger.WriteLine("[model-manifest] 未命中机型声明、且不属于任何已知家族 ⇒ 写入类功能走保守模式（不显示入口、拒绝写入），只读遥测照旧");
+				}
+				else if (_manifest == null)
+				{
+					Logger.WriteLine("[model-manifest] 未命中机型声明，但属于已知家族 ⇒ 按后端声明处理");
+				}
 			}
 			catch (Exception ex)
 			{

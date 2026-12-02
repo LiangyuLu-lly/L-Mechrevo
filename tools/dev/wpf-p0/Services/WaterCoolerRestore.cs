@@ -63,6 +63,10 @@ internal static class WaterCoolerRestore
 			return;
 		}
 		_ran = true;
+		if (routing.CurveEnabled)
+		{
+			return;
+		}
 		int pump = ReadSaved(PumpKey);
 		int fan = ReadSaved(FanKey);
 		bool pumpOk = pump < -1 || await SafeRun(() => routing.SetPumpAsync(pump)).ConfigureAwait(false);

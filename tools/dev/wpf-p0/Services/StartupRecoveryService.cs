@@ -22,8 +22,35 @@ internal static class StartupRecoveryService
         {
             return;
         }
+	// CPU 调节使用独立通路，启动下发无需等待整机后端。
+	_ = Task.Run(ApplyCpuTuningEarly);
         _ = Task.Run(RunAsync);
     }
+
+	/// <summary>按处理器类型恢复已保存的 CPU 调节值，由后端检查开关与可写能力。</summary>
+	private static void ApplyCpuTuningEarly()
+	{
+		try
+		{
+			RuntimeCpuTuning.ApplySavedOnStartup();
+			if (RuntimeCpuTuning.SkippedByGuard)
+			{
+				try
+				{
+					ToastService.Show(RuntimeCpuTuning.IsIntel()
+						? "Intel 电压：上次非正常关机，已关闭开机自动应用。"
+						: "分核负压：上次非正常关机，本次未自动应用（自动应用开关已关闭）", failure: true);
+				}
+				catch
+				{
+				}
+			}
+		}
+		catch (Exception ex)
+		{
+			Logger.WriteLine("[startup-recovery] CPU 调节启动应用失败：" + ex.GetType().Name + " " + ex.Message);
+		}
+	}
 
     private static async Task RunAsync()
     {
@@ -73,6 +100,7 @@ internal static class StartupRecoveryService
         Try("ChargeGateKeepAlive.ResumeIfPinned", () =>
         {
             // 上次退出时门控仍处于钉住状态 ⇒ 接着守（只在开关打开时才会真的启动）。
+            MechrevoLite.Hardware.ChargeGatePin.ReleaseIfDisabled();
             MechrevoLite.Hardware.ChargeGateKeepAlive.ResumeIfPinned();
         });
         });
@@ -83,22 +111,6 @@ internal static class StartupRecoveryService
             hw.RunDeferredFanStartupCleanup();
         });
 
-        Try("RuntimeCpuTuning.ApplySavedOnStartup", () =>
-        {
-            // 旧 Program.ScheduleCpuCoAutoApply 的启动入口；内部有 clean-exit/开关/能力门控。
-            RuntimeCpuTuning.ApplySavedOnStartup();
-            // 结论可见化：开关开着但被跳过（关机守卫/能力不支持）时提示一次，避免"以为已经自动应用"。
-            if (RuntimeCpuTuning.SkippedByGuard)
-            {
-                try
-                {
-                    ToastService.Show("分核负压：上次非正常关机，本次未自动应用（自动应用开关已关闭）", failure: true);
-                }
-                catch
-                {
-                }
-            }
-        });
 
         Try("WujieFanCurveAutoApply.Schedule", () =>
         {

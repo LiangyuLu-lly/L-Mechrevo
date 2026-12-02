@@ -415,9 +415,32 @@ public class MechrevoService
 			{
 				if (mode == 3)
 				{
-					Logger.WriteLine($"MechrevoService.SwitchMode({mode}) 内置档位后端（老接口/宝龙达）不支持自定义档");
-					return ModeSwitchResult.Failed;
+				// 自定义档按声明表 customMode 通道判定（none = 没有 · wmi/smu/local = 本机参数承担）；
+				// 未声明才沿用后端能力判据，行为与改动前一致。
+				if (CustomModeRoute.DeclaredNone)
+				{
+				Logger.WriteLine($"[custom-mode] 声明表写死没有自定义档 ⇒ SwitchMode({mode}) 如实失败");
+				return ModeSwitchResult.Failed;
 				}
+
+			// 同方通用路只给同方系用：非同方系没声明就不套这条路。
+			if (CustomModeRoute.Declared.Length == 0 && !hw.IsTongfangFamily)
+			{
+				Logger.WriteLine($"[custom-mode] 非同行系且未声明 customMode ⇒ 不套用同方通用路，SwitchMode({mode}) 如实失败");
+				return ModeSwitchResult.Failed;
+			}
+
+				if (hw.CustomModeIsLocalOnly || CustomModeRoute.DeclaredLocalOnly)
+				{
+				Logger.WriteLine($"[custom-mode] SwitchMode(3) 跳过固件档位：自定义档由本机参数承担（声明={CustomModeRoute.Declared}）");
+				ModeControl.SyncExternalModeStatic(mode);
+				ModeChanged?.Invoke(mode);
+				return ModeSwitchResult.Ok;
+				}
+
+				Logger.WriteLine($"MechrevoService.SwitchMode({mode}) 内置档位后端（老接口）不支持自定义档");
+				return ModeSwitchResult.Failed;
+			}
 				bool legacyOk = await hw.SwitchLegacyModeAsync((int)PowerModeMapping.FromVisualMode(mode), requestCts.Token).ConfigureAwait(continueOnCapturedContext: false);
 				Logger.WriteLine($"MechrevoService.SwitchMode({mode}) 老接口后端 confirmed={legacyOk} elapsed={elapsed.ElapsedMilliseconds}ms");
 				if (legacyOk)
@@ -446,6 +469,11 @@ public class MechrevoService
 				Logger.WriteLine($"[gcu-ec] SwitchMode({mode}) 本地 EC ⇒ {ecOk} · {ecDetail}");
 				if (ecOk)
 				{
+					// 切档已由 EC 回读确认（TryApplyMode 内部对过 mode 字节）⇒ 回填字段，别让它停在 -1。
+					if (GcuEcExperimental.TryReadVisualMode(out int ecVisualMode))
+					{
+						hw.NoteEcOperatingMode(ecVisualMode);
+					}
 					ModeControl.SyncExternalModeStatic(mode);
 					ModeChanged?.Invoke(mode);
 					return ModeSwitchResult.Ok;
@@ -1875,6 +1903,11 @@ public class MechrevoService
 	/// </summary>
 	public async Task<bool> SetIGpuOnlySaveMode(string mode)
 	{
+		// 声明表/保守模式说本机没有这条路 ⇒ 不发布。
+		if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("igpuOnly", "gcu", "ec"))
+		{
+			return false;
+		}
 		if (!IgpuOnlySaveModeDecision.TryResolveTargetMode(mode, out int targetMode))
 		{
 			return false;
@@ -3088,43 +3121,15 @@ public class MechrevoService
 		}
 	}
 
-	/// <summary>
-	/// 2026-10-11（用户拍板「要它，另开一轮做麦克风静音开关」）：麦克风静音 = **Windows CoreAudio 端点静音**，
-	/// 不经过 EC/GCU 通道（⛔ 不发任何 MQTT 命令、⛔ 不写注册表）。
-	/// <list type="bullet">
-	/// <item><b>键名</b> <c>micmute</c>；<b>语义</b>：<paramref name="on" /> = true ⇒ 默认录音端点**已静音**
-	/// （即 <c>IAudioEndpointVolume::SetMute(true)</c>），与 <c>QuickSwitches["micmute"]</c> 的读回判据一致。</item>
-	/// <item>能力判据走 <see cref="MechrevoHw.SupportsQuickSwitch" />（= 本机有可静音的默认录音端点）——
-	/// 判假直接返回 false，界面侧不会显示这个开关。</item>
-	/// <item>确认判据与其它快捷开关一致：<c>SetMute</c> 之后**现场 GetMute 读回**，一致才算成功
-	/// （见 <see cref="MechrevoLite.Helpers.AudioEndpointMic.TrySetMute" />）。</item>
-	/// <item>⚠️ 同步执行（不走线程池）：CoreAudio 激活需要线程已初始化 COM，界面路径就是 STA 的 UI 线程；
-	/// <c>SetMute</c> 本身是本地调用，耗时 &lt; 1ms。</item>
-	/// </list>
-	/// </summary>
+	/// <summary>通过 Windows 默认录音端点切换静音，on=true 表示静音。</summary>
 	public Task<bool> SwitchMicMute(bool on)
 	{
-		try
+		bool confirmed = _hw.SupportsQuickSwitch("micmute") && MechrevoLite.Helpers.MicrophoneService.SetMuted(on);
+		if (confirmed)
 		{
-			if (!_hw.SupportsQuickSwitch("micmute"))
-			{
-				Logger.WriteLine("SwitchMicMute: 本机没有可用的默认录音端点（能力位为假，不做任何下发）");
-				return Task.FromResult(result: false);
-			}
-			bool flag = MechrevoLite.Helpers.AudioEndpointMic.TrySetMute(on, out string note);
-			// 现场 GetMute 确认后回灌镜像；否则下一次 Toggle 仍读旧值，表现为只能静音、再点无效。
-			if (flag)
-			{
-				_hw.QuickSwitches["micmute"] = on;
-			}
-			Logger.WriteLine($"SwitchMicMute({on}) confirmed={flag} note={note}");
-			return Task.FromResult(flag);
+			_hw.QuickSwitches["micmute"] = on;
 		}
-		catch (Exception ex)
-		{
-			Logger.WriteLine("SwitchMicMute fail: " + ex.Message);
-			return Task.FromResult(result: false);
-		}
+		return Task.FromResult(confirmed);
 	}
 
 	/// <summary>
@@ -3133,9 +3138,9 @@ public class MechrevoService
 	/// </summary>
 	internal bool SwitchUsbViaEc(bool on)
 	{
-		NucQuickSwitches.TryGetUsbChargeMemory(out bool previous);
-		bool levelOk = NucQuickSwitches.TrySetUsbChargingLevel(on, out bool levelConfirmed);
-		bool readOk = NucQuickSwitches.TryReadUsbCharging(out bool levelState);
+		TongfangEcQuickSwitches.TryGetUsbChargeMemory(out bool previous);
+		bool levelOk = TongfangEcQuickSwitches.TrySetUsbChargingLevel(on, out bool levelConfirmed);
+		bool readOk = TongfangEcQuickSwitches.TryReadUsbCharging(out bool levelState);
 		// 记忆只在真正落地时改；写失败就保持原状，别让界面显示成成功。
 		_hw.QuickSwitches["usb"] = levelConfirmed ? on : previous;
 		if (levelConfirmed)
@@ -3143,7 +3148,7 @@ public class MechrevoService
 			AppConfig.Set("usb_charge", on ? 1 : 0);
 			AppConfig.Flush();
 		}
-		Logger.WriteLine($"SwitchQuick(usb,{on}) ⭐ EC bit4 电平写 ⇒ 写={levelOk} 确认={levelConfirmed} 回读={(readOk ? (levelState ? "开" : "关") : "读不到")}");
+		Logger.WriteLine($"SwitchQuick(usb,{on}) ⭐ 同方 EC bit4 电平写 ⇒ 写={levelOk} 确认={levelConfirmed} 回读={(readOk ? (levelState ? "开" : "关") : "读不到")}");
 		return levelConfirmed;
 	}
 
@@ -3158,7 +3163,7 @@ public class MechrevoService
 			// 没有 GCU 的机型（声明表指定 usbCharge 走 ec）同样走这条 EC 脉冲，不再依赖 MQTT 通道。
 			// 未声明的机型一行不变。
 			if (!_hw.IsNucUmiFamily && string.Equals(key, "usb", StringComparison.Ordinal)
-				&& (NucQuickSwitches.UsesEcUsbCharge || string.IsNullOrWhiteSpace(GcuIdentity.Variant)))
+				&& (TongfangEcQuickSwitches.UsesEcUsbCharge || string.IsNullOrWhiteSpace(GcuIdentity.Variant)))
 			{
 				return SwitchUsbViaEc(on);
 			}
@@ -3167,7 +3172,7 @@ public class MechrevoService
 			{
 				if (string.Equals(key, "touchpad", StringComparison.Ordinal))
 				{
-					bool tpOk = NucQuickSwitches.TrySetTouchpad(on, out bool tpConfirmed);
+					bool tpOk = TongfangEcQuickSwitches.TrySetTouchpad(on, out bool tpConfirmed);
 					_hw.QuickSwitches["touchpad"] = tpConfirmed ? on : _hw.QuickSwitches.TryGetValue("touchpad", out bool oldTp) && oldTp;
 					Logger.WriteLine($"SwitchQuick(touchpad,{on}) ⭐ Windows PTP（GCU 同款·不写 EC）⇒ 确认={tpConfirmed}");
 					return tpConfirmed;
@@ -3178,23 +3183,30 @@ public class MechrevoService
 				}
 				if (string.Equals(key, "acrecovery", StringComparison.Ordinal))
 				{
-					bool acOk = NucQuickSwitches.TrySetAcRecovery(on, out bool acConfirmed);
+					bool acOk = TongfangEcQuickSwitches.TrySetAcRecovery(on, out bool acConfirmed);
 					_hw.QuickSwitches["acrecovery"] = acConfirmed ? on : _hw.QuickSwitches.TryGetValue("acrecovery", out bool oldAc) && oldAc;
-					Logger.WriteLine($"SwitchQuick(acrecovery,{on}) ⭐ NUC/UMI ACPI EC ⇒ 确认={acConfirmed}");
+					Logger.WriteLine($"SwitchQuick(acrecovery,{on}) ⭐ 同方 EC ⇒ 确认={acConfirmed}");
 					return acConfirmed;
 				}
 				if (string.Equals(key, "fanboost", StringComparison.Ordinal))
 				{
-					bool fbOk = NucQuickSwitches.TrySetFanBoost(on, out bool fbConfirmed);
+					bool fbOk = TongfangEcQuickSwitches.TrySetFanBoost(on, out bool fbConfirmed);
 					_hw.QuickSwitches["fanboost"] = fbConfirmed ? on : _hw.QuickSwitches.TryGetValue("fanboost", out bool oldFb) && oldFb;
-					Logger.WriteLine($"SwitchQuick(fanboost,{on}) ⭐ NUC/UMI ACPI EC ⇒ 确认={fbConfirmed}");
+					Logger.WriteLine($"SwitchQuick(fanboost,{on}) ⭐ 同方 EC ⇒ 确认={fbConfirmed}");
 					return fbConfirmed;
 				}
 				if (string.Equals(key, "fnkey", StringComparison.Ordinal))
 				{
-					bool nucOk = NucQuickSwitches.TrySetFnLock(on, out bool nucConfirmed);
+					// Fn 锁是同方 EC / 厂商 WMI 位：声明为 none 或未适配机型一律不写。
+					if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fnkey", "ec", "gcu", "wmi-mailbox"))
+					{
+						Logger.WriteLineIfChanged("fnkey-blocked",
+							"SwitchQuick(fnkey," + on + ") · 声明表/保守模式判为没有这条路 ⇒ 不写");
+						return false;
+					}
+					bool nucOk = TongfangEcQuickSwitches.TrySetFnLock(on, out bool nucConfirmed);
 					_hw.QuickSwitches["fnkey"] = nucConfirmed ? on : _hw.QuickSwitches.TryGetValue("fnkey", out bool oldFn) && oldFn;
-					Logger.WriteLine($"SwitchQuick(fnkey,{on}) ⭐ NUC/UMI ACPI EC ⇒ 确认={nucConfirmed}");
+					Logger.WriteLine($"SwitchQuick(fnkey,{on}) ⭐ 同方 EC ⇒ 确认={nucConfirmed}");
 					return nucConfirmed;
 				}
 				if (string.Equals(key, "webcam", StringComparison.Ordinal))
@@ -3212,29 +3224,36 @@ public class MechrevoService
 						{
 							_hw.QuickSwitches["webcam"] = on;
 							// 同时同步 EC 断电位，保持硬件/系统状态一致。
-							NucQuickSwitches.TrySetCamera(on, out bool ecConfirmed);
-							Logger.WriteLine($"SwitchQuick(webcam,{on}) ⭐ NUC/UMI Windows PnP ⇒ 确认={camOk}（{camDetail}）EC={ecConfirmed}");
+							TongfangEcQuickSwitches.TrySetCamera(on, out bool ecConfirmed);
+							Logger.WriteLine($"SwitchQuick(webcam,{on}) · Windows PnP ⇒ 确认={camOk}（{camDetail}）EC={ecConfirmed}");
 							return true;
 						}
 						Logger.WriteLine($"SwitchQuick(webcam,{on}) PnP 失败（{camDetail}）⇒ 尝试 EC 断电位");
 					}
-					bool nucOk = NucQuickSwitches.TrySetCamera(on, out bool nucConfirmed);
+					bool nucOk = TongfangEcQuickSwitches.TrySetCamera(on, out bool nucConfirmed);
 					if (nucOk)
 					{
 						_hw.QuickSwitches["webcam"] = on;
-						Logger.WriteLine($"SwitchQuick(webcam,{on}) ⭐ NUC/UMI ACPI EC（PnP 不可用）⇒ 确认={nucConfirmed}");
+						Logger.WriteLine($"SwitchQuick(webcam,{on}) · 同方 EC（PnP 不可用）⇒ 确认={nucConfirmed}");
 						return nucConfirmed;
 					}
 					return false;
 				}
 				if (string.Equals(key, "winkey", StringComparison.Ordinal))
 				{
-					bool nucOk = NucQuickSwitches.TrySetWinKeyLock(on, out bool nucConfirmed);
+					// 禁 Win 键写的是同方 EC 位：声明为 none 或未适配机型一律不写。
+					if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("winkey", "ec", "gcu", "wmi-mailbox"))
+					{
+						Logger.WriteLineIfChanged("winkey-blocked",
+							"SwitchQuick(winkey," + on + ") · 声明表/保守模式判为没有这条路 ⇒ 不写");
+						return false;
+					}
+					bool nucOk = TongfangEcQuickSwitches.TrySetWinKeyLock(on, out bool nucConfirmed);
 					if (nucOk)
 					{
 						_hw.QuickSwitches["winkey"] = on;
 					}
-					Logger.WriteLine($"SwitchQuick(winkey,{on}) ⭐ NUC/UMI ACPI EC ⇒ 确认={nucConfirmed}");
+					Logger.WriteLine($"SwitchQuick(winkey,{on}) ⭐ 同方 EC ⇒ 确认={nucConfirmed}");
 					return nucConfirmed;
 				}
 			}
@@ -4342,7 +4361,7 @@ public class MechrevoService
 			return true; // ⭐ 已接管 ⇒ ⛔ 不让它走 GCU ✅
 		}
 		// 40 系（宝龙达 MRID6-23）有功能号 23 ⇒  继续走下面的原 WMI 路径，**行为不变**
-		if (hw.IsBaolongda30Series || hw.SmuCustomApu)
+		if (hw.IsBaolongda30Series || hw.SmuCustomApu || MechrevoLite.Hardware.CustomModeRoute.DeclaredSmu)
 		{
 			// 不可用 ⇒ 如实 false + 日志（30 系**没有** WMI 23 可退回， 不假装成功）。
 			if (!PerfModeCapabilities.UsesSmuForCustomPower(hw.UsesBaolongda, hw.IsBaolongda30Series, SmuAvailability.IsReady, hw.SmuCustomApu))
@@ -4626,7 +4645,10 @@ public class MechrevoService
 		bool wroteWall = false;
 		string pl1Status;
 		string pl2Status;
-		if (hw.SmuCustomApu)
+		// X 系固件的补偿判据：单写 sPPT 无效 ⇒ SPL 行同时写 stapm 与 slow。
+		// ⛔ 只对 X 系成立；T14 一类 APU 三个限值各自独立，套过来会把用户的 sPPT 冲掉。
+		bool wujieXPowerCouple = hw.WujieSmuApu;
+		if (wujieXPowerCouple)
 		{
 			if (Logger.TryMarkChanged("wujie-smu-uxte", "1"))
 			{
@@ -4688,6 +4710,35 @@ public class MechrevoService
 				PawnIO.SmuStatus fastSt = smu.SetFastLimit(pl2);
 				pl2Status = fastSt.ToString();
 				wrotePl2 = fastSt == PawnIO.SmuStatus.OK;
+				ok &= wrotePl2;
+				if (wrotePl2)
+				{
+					hw.NoteBaolongdaSmuLimitsApplied(0, pl2, 0);
+				}
+			}
+		}
+		else if (hw.SmuCustomApu)
+		{
+			// T14 一类 APU（非 X 系）：stapm / fast 各自独立下发，slow(sPPT) 只由「sPPT」那一行写。
+			// ⛔ 不套 X 系"PL1 同时写 slow"那条补偿判据。
+			pl1Status = "未写";
+			pl2Status = "未写";
+			if (pl1 > 0)
+			{
+				PawnIO.SmuStatus stapmOnly = smu.SetStapmLimit(pl1);
+				pl1Status = $"stapm={stapmOnly}";
+				wrotePl1 = stapmOnly == PawnIO.SmuStatus.OK;
+				ok &= wrotePl1;
+				if (wrotePl1)
+				{
+					hw.NoteBaolongdaSmuLimitsApplied(pl1, 0, 0);
+				}
+			}
+			if (pl2 > 0)
+			{
+				PawnIO.SmuStatus fastOnly = smu.SetFastLimit(pl2);
+				pl2Status = fastOnly.ToString();
+				wrotePl2 = fastOnly == PawnIO.SmuStatus.OK;
 				ok &= wrotePl2;
 				if (wrotePl2)
 				{
@@ -4971,6 +5022,24 @@ public class MechrevoService
 
 public Task<bool> SetKeyboardEffect(string effect, int light = 4, int speed = 1, string direction = "None", Color? singleColor = null, bool save = false)
 	{
+		// 白光键盘没有颜色/灯效/速度：效果只决定开关，亮度沿用 EC 当前档位。
+		// ⛔ 不发 Keyboard/Ctrl 帧：那些帧是 RGB 那套的字段，会把 EC 档位覆盖回去。
+		// 只针对白光键盘：单分区 RGB（有颜色/效果）仍走原链路。
+		if (EcKeyboardLight.IsWhiteOnly || GcuEcKeyboard.IsEcWhite)
+		{
+			bool whiteOn = !MechrevoHw.IsLightEffectOff(effect);
+			int whiteLevel = 2;
+			if (EcKeyboardLight.TryGet(out bool whiteWasOn, out int whiteCurrent) && whiteWasOn && whiteCurrent > 0)
+			{
+				whiteLevel = whiteCurrent;
+			}
+			bool whiteOk = whiteOn
+				? EcKeyboardLight.TryApply(true, Math.Clamp(whiteLevel, 1, EcKeyboardLight.MaxBrightnessLevel))
+				: EcKeyboardLight.TrySetPower(false);
+			Logger.WriteError("[kbd-ec] 白键盘效果=" + effect + " ⇒ " + (whiteOn ? "开" : "关")
+				+ "（档=" + whiteLevel + "） · " + (whiteOk ? "已生效" : "失败" ) + " · 未发 MQTT");
+			return Task.FromResult(whiteOk);
+		}
 		// ⭐⭐ 2026-10-16（宝龙达"全部接入"第 2 步 · 键盘灯 · ⭐ 前后端分离模板）：
 		//   ⭐ 先问门面层"这次归你管吗" ✅ ⇒ ⭐ 非 GCU 后端在管事就**处理完直接返回**（⭐ 一条 MQTT 不发 ✅）
 		//   ⭐ 否则 ⭐ **下面原来那两行一行未改** ✅（⭐ 回归风险 = 0 ✅）
@@ -5962,6 +6031,13 @@ public Task<bool> SetKeyboardEffect(string effect, int light = 4, int speed = 1,
 
 	public async Task<bool> PublishLightPower(string topic, bool on)
 	{
+		// 未适配机型（保守模式）不下发灯光电源：这类机器连灯是哪条通道都还没确认。
+		if (MechrevoLite.Hardware.DeclarationRuntime.ConservativeMode)
+		{
+			Logger.WriteLineIfChanged("conservative-light-power",
+				"[light] 未适配机型保守模式 ⇒ 不发布灯光电源 (" + topic + ")");
+			return false;
+		}
 		// ⭐⭐ 2026-10-16（宝龙达 · 灯光电源开关 · ⭐ 实测反馈「键盘灯 logo灯不可用」）：
 		//   ⚠️ 根因（⭐ 真机诊断包实证）：本方法**直发 MQTT** ⇒ 宝龙达**没有 GCU** ⇒
 		//      日志刷「PublishLightPower fail: 发布到 Keyboard/Ctrl 失败：MQTT 未连接」❌

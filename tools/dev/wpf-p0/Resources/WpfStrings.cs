@@ -18,6 +18,10 @@ public static class WpfStrings
     public static string ExternalBatteryCard_Description => L("读取已连接蓝牙/HID 键鼠的剩余电量；不支持或读取失败时不显示本卡片。", "Shows remaining battery of connected Bluetooth/HID keyboards and mice; hidden when unsupported or unreadable.");
     public static string CloudIcc_Content => L("云端获取", "Get from cloud");
     public static string WujieFanTableLicense => L("Qxingyue/-14XA-Uniwill-EC- — 无界风扇 table 控制协议参考（无 LICENSE 文件）", "Qxingyue/-14XA-Uniwill-EC- - reference for the Wujie fan table control protocol (no LICENSE file)");
+    public static string StartupUpdateCheck => L("启动时检查更新", "Check for updates on startup");
+    public static string Enabled => L("启用", "Enabled");
+    public static string UpdateServerAddress => L("更新服务器地址", "Update server URL");
+    public static string Save => L("保存", "Save");
 
     public static string LightingKeyboard => Get("LightingKeyboard");
     public static string LightingStrip => Get("LightingStrip");

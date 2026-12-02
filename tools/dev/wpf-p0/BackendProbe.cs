@@ -28,6 +28,9 @@ internal sealed class BackendProbe : IDisposable
     private const int QuickStateCacheMs = 4000;
     private readonly Dictionary<string, (bool Value, long At)> _quickStateCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _quickStateCacheGate = new();
+    // 刚下发成功的目标值：短期优先于硬件回读，避免状态刷新比写入先到而把开关弹回去。
+    private readonly Dictionary<string, (bool Value, long At)> _quickOptimistic = new(StringComparer.OrdinalIgnoreCase);
+    private const int QuickOptimisticMs = 2500;
 
     internal BackendProbe()
     {
@@ -49,7 +52,6 @@ internal sealed class BackendProbe : IDisposable
     {
         try
         {
-            MechrevoLite.Hardware.GcuIdentity.Prewarm();
             _hw = new MechrevoHw();
             bool ok = await _hw.ConnectAsync().ConfigureAwait(false);
             if (!ok && (_hw.IsNucUmiFamily))
@@ -113,6 +115,72 @@ internal sealed class BackendProbe : IDisposable
 
     internal MechrevoHw? Hw => _hw;
 
+    internal readonly record struct RefreshLink(object? Identity, long Generation, bool IsConnected, bool GcuConnected);
+
+    internal RefreshLink ReadRefreshLink()
+    {
+        var hw = _hw;
+        return new RefreshLink(hw, hw?.ConnectionGeneration ?? 0, hw?.IsConnected == true, hw?.IsGcuConnected == true);
+    }
+
+    internal bool DgpuEverPresent => _hw?.DgpuEverPresent == true;
+    internal bool CanOfferGpuModeSwitch => _hw?.CanOfferGpuModeSwitch == true;
+    internal bool BatteryAbnormal => _hw?.BatteryAbnormal == true;
+    internal string ReadBatteryHealthText() => _hw is { } hw ? Services.SettingsText.BatteryHealthText(hw) : string.Empty;
+
+    internal sealed record LightingSwitchSnapshot(bool? EcKeyboardPower, bool? HardwareKeyboardPower,
+        bool IsBaolongda, bool? Lightbar, bool? Logo, bool? Hinge, bool? Sync);
+
+    internal LightingSwitchSnapshot? ReadLightingSwitches(Services.AppServices? services, bool allowOfflineEcLogo)
+    {
+        if (_hw is not { } hw) return null;
+        if (!hw.IsConnected)
+        {
+            // EC direct can sample Logo without a connected GCU or legacy backend.
+            bool? ecLogo = allowOfflineEcLogo ? services?.Lighting.ResolveLogoSwitchState(null) : null;
+            return ecLogo.HasValue
+                ? new LightingSwitchSnapshot(null, null, false, null, ecLogo, null, null)
+                : null;
+        }
+        bool? ecPower = services?.Lighting.ResolveKeyboardSwitchState();
+        bool hardwarePower = ecPower ?? (Services.KeyboardChannelPolicy.IsHidKeyboard(hw) ? Services.WpfBackend.rgb?.KbPowerOn ?? hw.KeyboardPower : hw.KeyboardPower);
+        var quick = hw.QuickSwitches;
+        bool? Channel(string key) => quick.TryGetValue(key, out bool on) ? on : null;
+        bool? logoPower = Channel("logolight");
+        if (services != null)
+        {
+            logoPower = services.Lighting.ResolveLogoSwitchState(logoPower);
+        }
+        return new LightingSwitchSnapshot(ecPower, hardwarePower, hw.UsesBaolongda,
+            Channel("lightbar"), logoPower, Channel("hingelight"), Channel("synclight"));
+    }
+
+    internal string ReadTraySensorTooltip(Services.AppServices? services, Services.PowerStatusSnapshot power)
+    {
+        if (_hw is not { } hw) return "L-Mechrevo";
+        try
+        {
+            L_Mechrevo.WpfP0.Services.SensorSnapshot sensor = services?.Sensors.Read() ?? L_Mechrevo.WpfP0.Services.SensorSnapshot.Empty;
+            int battery = power.Percent;
+            string cpuFan = L_Mechrevo.WpfP0.Services.WpfBackend.CpuFanRpm > 0
+                ? " " + L_Mechrevo.WpfP0.Services.WpfBackend.CpuFanRpm + "rpm"
+                : " " + hw.CpuFanDuty + "%";
+            string gpuFan = L_Mechrevo.WpfP0.Services.WpfBackend.GpuFanRpm > 0
+                ? " " + L_Mechrevo.WpfP0.Services.WpfBackend.GpuFanRpm + "rpm"
+                : " " + hw.GpuFanDuty + "%";
+            string cpuPower = sensor.CpuPowerWatts.HasValue ? " " + sensor.CpuPowerWatts.Value.ToString("0") + "W" : "";
+            string gpuPower = sensor.GpuPowerWatts.HasValue ? " " + sensor.GpuPowerWatts.Value.ToString("0") + "W" : "";
+            string text = "CPU" + L_Mechrevo.WpfP0.Services.WpfBackend.CpuTemp + "°" + cpuFan + cpuPower
+                + " | GPU" + L_Mechrevo.WpfP0.Services.WpfBackend.GpuTemp + "°" + gpuFan + gpuPower
+                + (battery > 0 ? " | " + battery + "%" : "");
+            return text;
+        }
+        catch
+        {
+            return "L-Mechrevo";
+        }
+    }
+
     internal MechrevoService? Service => _service;
 
 
@@ -148,6 +216,24 @@ internal sealed class BackendProbe : IDisposable
             if (_hw == null)
             {
                 return false;
+            }
+            // 声明控制：声明表明文写了 none ⇒ 不显示入口，不看机型、也不看实验开关
+            //（下面几个分支会绕过 hw 判定，所以这一层必须单独查一次声明）。
+            switch (key)
+            {
+                case "usb":
+                    if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("usbCharge", "ec", "mqtt")) return false;
+                    break;
+                case "acrecovery":
+                    if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("acRecovery", "ec")) return false;
+                    break;
+                case "fanboost":
+                    if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox")) return false;
+                    break;
+                case "winkey":
+                    // Win 键锁在这支模具上写不进也读不出 ⇒ 声明 none 时不出入口。
+                    if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("winkey", "ec", "wmi-mailbox")) return false;
+                    break;
             }
             if (_hw.SupportsQuickSwitch(key))
             {
@@ -394,29 +480,48 @@ internal sealed class BackendProbe : IDisposable
         }
     }
 
-    internal void SyncNucQuickSwitches()
+    internal void SyncTongfangEcQuickSwitches()
     {
-        if (_hw?.IsNucUmiFamily == true)
+        if (_hw is { IsNucUmiFamily: true } hw)
         {
-            NucQuickSwitches.Sync(_hw);
+            SyncQuickMirrors(hw, () => TongfangEcQuickSwitches.Sync(hw));
         }
     }
 
     internal void SyncEcExperimentalQuickSwitches()
     {
-        if (_hw != null && !_hw.UsesBaolongda && !_hw.IsNucUmiFamily)
+        if (_hw is { UsesBaolongda: false, IsNucUmiFamily: false } hw)
         {
-            // 拆两段计时：NucQuickSwitches.Sync 里有摄像头 PnP 枚举（慢），clamp 是一次 EC 读。
-            using (L_Mechrevo.WpfP0.Services.UiTrace.Phase("ec-quick-nuc"))
+            SyncQuickMirrors(hw, () =>
             {
-                NucQuickSwitches.Sync(_hw);
-            }
-            using (L_Mechrevo.WpfP0.Services.UiTrace.Phase("ec-quick-clamp"))
-            {
-                if (AcpiDriverEc.TryReadByte(1873, out byte clamp))
+                using (L_Mechrevo.WpfP0.Services.UiTrace.Phase("ec-quick-nuc"))
                 {
-                    _hw.QuickSwitches["fanboost"] = (clamp & 0x40) != 0;
+                    TongfangEcQuickSwitches.Sync(hw);
                 }
+                using (L_Mechrevo.WpfP0.Services.UiTrace.Phase("ec-quick-clamp"))
+                {
+                    if (TongfangEcQuickSwitches.TryReadFanBoostFromDriver(out bool fanBoost))
+                    {
+                        hw.QuickSwitches["fanboost"] = fanBoost;
+                    }
+                }
+            });
+        }
+    }
+
+    private static readonly string[] QuickMirrorKeys = { "fnkey", "webcam", "winkey", "touchpad", "acrecovery", "fanboost", "usb" };
+
+    private void SyncQuickMirrors(MechrevoHw hw, Action read)
+    {
+        bool? Value(string key) => hw.QuickSwitches.TryGetValue(key, out bool on) ? on : null;
+        var previous = Array.ConvertAll(QuickMirrorKeys, Value);
+        read();
+        lock (_quickStateCacheGate)
+        {
+            for (int i = 0; i < QuickMirrorKeys.Length; i++)
+            {
+                string key = QuickMirrorKeys[i];
+                if (previous[i] != Value(key)) _quickStateCache.Remove(key);
             }
         }
     }
@@ -440,22 +545,31 @@ internal sealed class BackendProbe : IDisposable
                         || hw.TrySetFanBoostViaBackend(on, out confirmed);
                     break;
                 case "fnkey":
-                    ok = NucQuickSwitches.TrySetFnLock(on, out confirmed);
+                    ok = TongfangEcQuickSwitches.TrySetFnLock(on, out confirmed);
                     break;
                 case "camera":
-                    ok = NucQuickSwitches.TrySetCamera(on, out confirmed);
+                    ok = TongfangEcQuickSwitches.TrySetCamera(on, out confirmed);
                     break;
                 case "winkey":
-                    ok = NucQuickSwitches.TrySetWinKeyLock(on, out confirmed);
+                    ok = TongfangEcQuickSwitches.TrySetWinKeyLock(on, out confirmed);
                     break;
                 case "touchpad":
-                    ok = NucQuickSwitches.TrySetTouchpad(on, out confirmed);
+                    // 宝龙达走厂商通道（功能号 12）；不适用时才退到 Windows 触摸板开关。
+                    if (hw.UsesBaolongda && hw.TrySetTouchpadViaBackend(on, out confirmed))
+                    {
+                        ok = true;
+                        hw.QuickSwitches["touchpad"] = on;
+                    }
+                    else
+                    {
+                        ok = TongfangEcQuickSwitches.TrySetTouchpad(on, out confirmed);
+                    }
                     break;
                 case "acrecovery":
-                    ok = NucQuickSwitches.TrySetAcRecovery(on, out confirmed);
+                    ok = TongfangEcQuickSwitches.TrySetAcRecovery(on, out confirmed);
                     break;
                 case "copilot":
-                    ok = NucQuickSwitches.TrySetCopilot(on, out confirmed);
+                    ok = TongfangEcQuickSwitches.TrySetCopilot(on, out confirmed);
                     break;
                 default:
                     return false;
@@ -614,9 +728,21 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SwitchQuickAsync(string key, bool on)
     {
+        if (string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
+        {
+            // 界面上的「开」表示录音可用，Core 的命令仍以静音为语义。
+            return MechrevoLite.Helpers.MicrophoneService.SetMuted(!on);
+        }
         bool ok = await SwitchQuickCoreAsync(key, on).ConfigureAwait(false);
+        if (ok)
+        {
+            // 开关成功后立刻丢掉状态缓存，并短期以目标值为准：
+            // 否则界面下一次刷新可能先读到旧值 / 硬件回读还没稳定（看起来像开关自己弹回去）。
+            NoteQuickStateApplied(key, on);
+        }
         // 强冷只有快捷开关一个入口（自定义档不再保存）：把用户最后一次选择记下来，开机按它补发。
-        if (ok && string.Equals(key, "fanboost", StringComparison.OrdinalIgnoreCase))
+        if (ok && string.Equals(key, "fanboost", StringComparison.OrdinalIgnoreCase)
+            && (!on || _hw?.UsesBaolongda != true || MechrevoHw.FanBoostActive))
         {
             try
             {
@@ -680,7 +806,7 @@ internal sealed class BackendProbe : IDisposable
                 return true;
             }
             // 关机 USB 供电：GCU 在线时走绝对 ON/OFF 命令，拿得到设备状态；
-            // 没有 GCU 时走 EC 电平写并回读确认，开关状态以软件记忆（usb_charge）为准。
+            // 没有 GCU 时走 同方 EC 电平写并回读确认，开关状态以软件记忆（usb_charge）为准。
             bool usbCharger = string.Equals(key, "usb", StringComparison.OrdinalIgnoreCase);
             if (usbCharger && _service != null && _hw?.IsGcuConnected == true)
             {
@@ -693,22 +819,23 @@ internal sealed class BackendProbe : IDisposable
                 if (_service != null)
                 {
                     bool ecUsbOk = _service.SwitchUsbViaEc(on);
-                    Logger.WriteError("[usb] EC 电平写 " + (on ? "开" : "关") + " ⇒ " + ecUsbOk);
+                    Logger.WriteError("[usb] 同方 EC 电平写 " + (on ? "开" : "关") + " ⇒ " + ecUsbOk);
                     return ecUsbOk;
                 }
-                bool levelOk = NucQuickSwitches.TrySetUsbChargingLevel(on, out bool levelConfirmed);
+                bool levelOk = TongfangEcQuickSwitches.TrySetUsbChargingLevel(on, out bool levelConfirmed);
                 if (levelConfirmed)
                 {
                     MechrevoLite.AppConfig.Set("usb_charge", on ? 1 : 0);
                     MechrevoLite.AppConfig.Flush();
                     if (_hw != null) _hw.QuickSwitches["usb"] = on;
                 }
-                Logger.WriteError("[usb] EC 电平写（无服务实例）" + (on ? "开" : "关") + " ⇒ 写=" + levelOk + " 确认=" + levelConfirmed);
+                Logger.WriteError("[usb] 同方 EC 电平写（无服务实例）" + (on ? "开" : "关") + " ⇒ 写=" + levelOk + " 确认=" + levelConfirmed);
                 return levelConfirmed;
             }
             if (TrySetEcQuickSwitch(key, on, out string ecDetail))
             {
-                Logger.WriteError("[gcu-ec] 快捷开关 " + key + "=" + on + "：" + ecDetail);
+                Logger.WriteError("[quick] 快捷开关·" + MechrevoLite.Hardware.TongfangEcQuickSwitches.DescribeChannel(key)
+                    + " · " + key + "=" + on + "：" + ecDetail);
                 return true;
             }
             if (_service == null)
@@ -787,6 +914,8 @@ internal sealed class BackendProbe : IDisposable
 
     /// <summary>读回当前风扇档（0=慢 1=中 2=快，读不到返回 -1）。</summary>
     internal int FanTierCurrent(string? modeId) => EcFanTier.ResolveForUi(modeId);
+
+    internal int ReadFanTierExact() => EcFanTier.ReadExact();
 
     /// <summary>该模式下记住的风扇档（0..2）。</summary>
     internal int FanTierRemembered(string? modeId) => EcFanTier.LastTierFor(modeId);
@@ -1122,6 +1251,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetKeyboardPowerAsync(bool on)
     {
+        if (LightPreviewSkip("keyboard-power:" + on))
+        {
+            return true;
+        }
         try
         {
             if (_service != null)
@@ -1151,8 +1284,23 @@ internal sealed class BackendProbe : IDisposable
         }
     }
 
+    /// <summary>预览版：灯光下发一律跳过，只回报成功（开关不回弹、不碰硬件）。</summary>
+    private static bool LightPreviewSkip(string what)
+    {
+        if (!L_Mechrevo.WpfP0.Services.LightPreviewMode.Enabled)
+        {
+            return false;
+        }
+        Logger.WriteErrorIfChanged("light-preview-" + what, "[light-preview] 跳过灯光下发 · " + what);
+        return true;
+    }
+
     internal async Task<bool> SetLightPowerAsync(string topic, bool on)
     {
+        if (LightPreviewSkip("power:" + topic))
+        {
+            return true;
+        }
         try
         {
             if (string.Equals(topic, "Keyboard/Ctrl", StringComparison.Ordinal))
@@ -1194,6 +1342,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetKeyboardEffectAsync(string effect)
     {
+        if (LightPreviewSkip("keyboard:" + effect))
+        {
+            return true;
+        }
         try
         {
             (int light, int speed, Color? color) = ReadLightArgs("Keyboard/Ctrl", effect, keyboard: true);
@@ -1283,6 +1435,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetHingeEffectAsync(string effect)
     {
+        if (LightPreviewSkip("hinge:" + effect))
+        {
+            return true;
+        }
         try
         {
             (int light, int speed, Color? color) = ReadLightArgs("HidLightbar_Hinge/Ctrl", effect, keyboard: false);
@@ -1301,6 +1457,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetSyncEffectAsync(string effect)
     {
+        if (LightPreviewSkip("sync:" + effect))
+        {
+            return true;
+        }
         try
         {
             (int light, int speed, Color? color) = ReadLightArgs("HidLightbar_Sync/Ctrl", effect, keyboard: false);
@@ -1319,6 +1479,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetLightbarEffectAsync(string effect)
     {
+        if (LightPreviewSkip("lightbar:" + effect))
+        {
+            return true;
+        }
         try
         {
             (int light, int speed, Color? color) = ReadLightArgs("HidLightbar/Ctrl", effect, keyboard: false);
@@ -1354,6 +1518,10 @@ internal sealed class BackendProbe : IDisposable
 
     internal async Task<bool> SetLogoEffectAsync(string effect)
     {
+        if (LightPreviewSkip("logo:" + effect))
+        {
+            return true;
+        }
         try
         {
             (int light, int speed, Color? color) = ReadLightArgs("HidLightbar_Logo/Ctrl", effect, keyboard: false);
@@ -1590,12 +1758,23 @@ internal sealed class BackendProbe : IDisposable
         }
     }
 
+    private long _quickStateRevision;
+    internal long QuickStateRevision => Volatile.Read(ref _quickStateRevision);
+
     internal bool QuickState(string key)
     {
+        if (string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
+        {
+            return MechrevoLite.Helpers.MicrophoneService.Available
+                && !MechrevoLite.Helpers.MicrophoneService.IsMuted;
+        }
         // 命中缓存直接返回（开关点过之后会主动失效，见 InvalidateQuickState）
         long now = Environment.TickCount64;
+        long revision;
         lock (_quickStateCacheGate)
         {
+            if (TryReadQuickOptimistic(key, now, out bool optimistic)) return optimistic;
+            revision = _quickStateRevision;
             if (_quickStateCache.TryGetValue(key, out (bool Value, long At) cached)
                 && now - cached.At < QuickStateCacheMs)
             {
@@ -1605,9 +1784,26 @@ internal sealed class BackendProbe : IDisposable
         bool value = QuickStateCore(key);
         lock (_quickStateCacheGate)
         {
-            _quickStateCache[key] = (value, now);
+            // 硬件回读可能与用户点击重叠。过期读数不能重新填回刚失效的缓存。
+            if (TryReadQuickOptimistic(key, Environment.TickCount64, out bool optimistic)) return optimistic;
+            if (_quickStateRevision == revision) _quickStateCache[key] = (value, now);
         }
         return value;
+    }
+
+    /// <summary>外部通道（热键 / 直接注入按键）改了状态后登记：短期内界面以该值为准。</summary>
+    internal void NoteQuickStateApplied(string key, bool on)
+    {
+        if (string.IsNullOrEmpty(key))
+        {
+            return;
+        }
+        lock (_quickStateCacheGate)
+        {
+            _quickOptimistic[key] = (on, Environment.TickCount64);
+            _quickStateCache.Remove(key);
+            Interlocked.Increment(ref _quickStateRevision);
+        }
     }
 
     /// <summary>让快捷开关状态缓存立刻失效（开关切换、外部状态变化后调用）。</summary>
@@ -1615,6 +1811,7 @@ internal sealed class BackendProbe : IDisposable
     {
         lock (_quickStateCacheGate)
         {
+            Interlocked.Increment(ref _quickStateRevision);
             if (string.IsNullOrEmpty(key))
             {
                 _quickStateCache.Clear();
@@ -1624,6 +1821,18 @@ internal sealed class BackendProbe : IDisposable
                 _quickStateCache.Remove(key);
             }
         }
+    }
+
+    // 调用方持有 _quickStateCacheGate。乐观值不再进入 TTL 回读缓存。
+    private bool TryReadQuickOptimistic(string key, long now, out bool on)
+    {
+        if (_quickOptimistic.TryGetValue(key, out var optimistic) && now - optimistic.At < QuickOptimisticMs)
+        {
+            on = optimistic.Value;
+            return true;
+        }
+        on = false;
+        return false;
     }
 
     private bool QuickStateCore(string key)
@@ -1638,6 +1847,11 @@ internal sealed class BackendProbe : IDisposable
         }
         if (string.Equals(key, "touchpad", StringComparison.OrdinalIgnoreCase))
         {
+            // 宝龙达：状态以硬件功能号 12 回读为准（Windows 的 PTP 状态不随厂商通道变化）。
+            if (_hw.UsesBaolongda && _hw.QuickSwitches.TryGetValue("touchpad", out bool hwTouchpad))
+            {
+                return hwTouchpad;
+            }
             try
             {
                 object? ptp = Microsoft.Win32.Registry.GetValue(
@@ -1693,23 +1907,23 @@ internal sealed class BackendProbe : IDisposable
             if (_hw.UsesBaolongda) return MechrevoHw.FanBoostActive;
             if (_hw.IsNucUmiFamily)
             {
-                // NUC/UMI 强冷状态来自 EC 0x751，由 NucQuickSwitches.Sync 回填。
+                // NUC/UMI 强冷状态来自 EC 0x751，由 TongfangEcQuickSwitches.Sync 回填。
                 return _hw.QuickSwitches.TryGetValue("fanboost", out bool quickOn) && quickOn;
             }
-            if (!_hw.IsGcuConnected && AcpiDriverEc.TryReadByte(1873, out byte clamp))
+            if (!_hw.IsGcuConnected && TongfangEcQuickSwitches.TryReadFanBoostFromDriver(out bool fanBoost))
             {
-                return (clamp & 0x40) != 0;
+                return fanBoost;
             }
             return _hw.FanBoost;
         }
         if (string.Equals(key, "winkey", StringComparison.OrdinalIgnoreCase)
-            && MechrevoLite.Hardware.NucQuickSwitches.TryReadWinKeyLock(out bool winLocked))
+            && MechrevoLite.Hardware.TongfangEcQuickSwitches.TryReadWinKeyLock(out bool winLocked))
         {
             return winLocked;
         }
         if (string.Equals(key, "copilot", StringComparison.OrdinalIgnoreCase))
         {
-            return AcpiDriverEc.TryReadByte(1832, out byte copilotState) && (copilotState & 0x04) != 0;
+            return TongfangEcQuickSwitches.TryReadCopilotFromDriver(out bool copilotOn) && copilotOn;
         }
         if (string.Equals(key, "usb", StringComparison.OrdinalIgnoreCase))
         {
@@ -1722,10 +1936,9 @@ internal sealed class BackendProbe : IDisposable
         }
         if (string.Equals(key, "acrecovery", StringComparison.OrdinalIgnoreCase))
         {
-            // 来电自启有常驻位：EC 1830 bit3 可直接回读。
-            if (AcpiDriverEc.TryReadByte(1830, out byte acState))
+            if (TongfangEcQuickSwitches.TryReadAcRecoveryFromDriver(out bool acOn))
             {
-                return (acState & 0x08) != 0;
+                return acOn;
             }
             return _hw?.QuickSwitches.TryGetValue("acrecovery", out bool acOld) == true && acOld;
         }
@@ -1774,10 +1987,6 @@ internal sealed class BackendProbe : IDisposable
                 case "darktheme":
                     return InvokeBool(ShellType, "IsDarkTheme");
             }
-            if (string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
-            {
-                return MechrevoLite.Helpers.AudioEndpointMic.IsMuted;
-            }
             if (string.Equals(key, "capslock", StringComparison.OrdinalIgnoreCase))
             {
                 return MechrevoLite.Helpers.NativeLockKey.IsCapsLockOn();
@@ -1811,8 +2020,6 @@ internal sealed class BackendProbe : IDisposable
         {
             switch (key)
             {
-                case "micmute":
-                    return MechrevoLite.Helpers.AudioEndpointMic.TrySetMute(on, out _);
                 case "capslock":
                     return MechrevoLite.Helpers.NativeLockKey.TrySetCapsLock(on, out _);
                 case "numpad":
@@ -1831,10 +2038,6 @@ internal sealed class BackendProbe : IDisposable
                     bool cameraOk = MechrevoLite.Hardware.CameraPnpControl.TrySetEnabled(on, out _, out string cameraDetail);
                     Logger.WriteError("[camera] PnP " + (on ? "启用" : "禁用") + " ⇒ " + cameraOk + " · " + cameraDetail);
                     return cameraOk;
-            }
-            if (string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
-            {
-                return MechrevoLite.Helpers.AudioEndpointMic.IsMuted;
             }
             if (string.Equals(key, "capslock", StringComparison.OrdinalIgnoreCase))
             {

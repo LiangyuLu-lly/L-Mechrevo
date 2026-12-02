@@ -99,6 +99,13 @@ public static class GcuEcMode
 
     public static void ClearActive() => System.Threading.Volatile.Write(ref _active, 0);
 
+    internal static bool ShouldOfferGcuImport(MechrevoHw? hw) => hw != null
+        && hw.ActiveBackend != MechrevoBackendKind.Baolongda
+        && hw.ActiveBackend != MechrevoBackendKind.LegacyMifs
+        && !hw.SmuCustomApu
+        && !hw.IsNucUmiFamily
+        && !MechrevoHw.IsGcuServiceInstalled;
+
     private static int _connectRetrySuppressed;
 
     /// <summary>本次运行是否已放弃重试连接 GCU（重启程序后自动恢复）。</summary>
@@ -154,7 +161,7 @@ public static class GcuEcMode
                 await Task.Run(() => IteLightingLocal.RefreshFromHid());
                 // EC 模式下 GCU 服务停机并把启动类型改为禁用，开机不再自启。
                 try { System.ValueTuple<bool, string> pause = MechrevoLite.Helpers.OfficialConsoleIsolation.EnsureEcModeIsolation(); Logger.WriteLine("[gcu-svc] 切 EC 模式 ⇒ " + pause.Item2); } catch { }
-                try { bool notify = GcuEcExperimental.TryEnableHotkeyNotify(); Logger.WriteLine("[hotkey] 切 EC 模式 ⇒ 按键上报=" + notify); } catch { }
+                try { bool notify = GcuEcExperimental.TryEnableHotkeyNotify(); Logger.WriteLine("[hotkey] 切 EC 模式 ⇒ AP 位调用结果=" + notify); } catch { }
                 return (true, "已切换 EC 控制模式：" + (gcuStopped
                     ? "GCUService/GCUBridge 已停止"
                     : "⚠️ GCU 仍在运行（" + stopDetail + "），后台守护每 8 秒会再停一次"));

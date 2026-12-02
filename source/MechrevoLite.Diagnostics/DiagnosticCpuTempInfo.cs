@@ -167,7 +167,7 @@ internal static class DiagnosticCpuTempInfo
 					+ "（" + (unchangedMs < 0L ? "未知" : (unchangedMs / 1000.0).ToString("F1") + "s 前") + "）");
 			}
 			sb.AppendLine("    ⭐ 应选源提示: " + DescribeShouldUse(monitor.CpuTemperatureSelectedTier)
-				+ "（⭐ 选取顺序 Tctl/Tdie ＞ CPU Package ＞ ACPI 热区 ＞ 其余；⛔ 不做任何数值偏移/补偿）");
+				+ "（⭐ 选取顺序 Tctl/Tdie ＞ CPU Package ＞ Core Max ＞ ACPI 热区 ＞ 其余；⛔ 不做任何数值偏移/补偿）");
 		}
 		catch (Exception ex)
 		{
@@ -255,7 +255,9 @@ internal static class DiagnosticCpuTempInfo
 		case LhmMonitor.CpuTemperatureTier.TctlTdie:
 			return "Tctl/Tdie（⭐⭐ AMD 官方判据 / 真实结温）";
 		case LhmMonitor.CpuTemperatureTier.Package:
-			return "Package（⭐ Intel 官方判据 / 封装温度）";
+			return "Package（⭐ 封装温度 / 优先）";
+		case LhmMonitor.CpuTemperatureTier.CoreMax:
+			return "CoreMax（⭐ 单核最高值 / 封装读不到时用）";
 		case LhmMonitor.CpuTemperatureTier.Other:
 			return "其余（⚠️ Core #N 等单核判据，通常偏低）";
 		case LhmMonitor.CpuTemperatureTier.Excluded:
@@ -273,7 +275,9 @@ internal static class DiagnosticCpuTempInfo
 		case LhmMonitor.CpuTemperatureTier.TctlTdie:
 			return "LHM Tctl/Tdie ✅ 与 AMD 官方控制台判据一致";
 		case LhmMonitor.CpuTemperatureTier.Package:
-			return "LHM CPU Package ⚠️ 本机 LHM 没给 Tctl/Tdie ⇒ 用 Intel 判据的封装温度";
+			return "LHM CPU Package ⚠️ 本机 LHM 没给 Tctl/Tdie ⇒ 用封装温度";
+		case LhmMonitor.CpuTemperatureTier.CoreMax:
+			return "LHM Core Max ⚠️ 本机没有 Tctl/Tdie 也没有 CPU Package ⇒ 用单核最高值";
 		case LhmMonitor.CpuTemperatureTier.Other:
 			return "LHM 其余传感器 ⚠️ 没有 Tctl/Tdie / Package ⇒ 只能兜底，与官方判据可能不同";
 		default:

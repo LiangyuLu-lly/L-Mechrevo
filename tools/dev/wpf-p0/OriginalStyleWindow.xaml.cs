@@ -19,7 +19,8 @@ using L_Mechrevo.WpfP0.Services;
 using System.Windows.Interop;
 using System.Windows.Threading;
 
-using L_Mechrevo.WpfP0.Resources;namespace L_Mechrevo.WpfP0;
+using L_Mechrevo.WpfP0.Resources;
+namespace L_Mechrevo.WpfP0;
 
 /// <summary>核显省电行的渲染快照：硬件读取在后台完成，界面只按快照刷。</summary>
 internal readonly record struct IgpuVisualSnapshot(int GpuMode, bool HotSwap, bool PendingRestart, int SaveMode, bool SwitchSupported);
@@ -76,14 +77,50 @@ public partial class OriginalStyleWindow : Window
     /// <summary>是否提供「GCU 模式 / EC 模式」切换：门控在后端求值，界面只读结论。</summary>
     /// <summary>设置里是否显示「控制模式」卡片：非同方模具（宝龙达等）不显示。</summary>
     /// <para>GCU 未连接时后端能力位可能给不出结论，这里再按机器事实兜一层，避免卡片整块消失。</para>
-    internal bool IsTongfangFamilyForSettings =>
-        L_Mechrevo.WpfP0.Services.WpfBackend.ControlModeSwitchSupported
-        || MechrevoLite.Hardware.MachineIdentity.Collect().TongfangFamily;
+    /// <summary>本机有没有「显卡模式」三档切换选项（核显/混合/独显）：设置里的「核显模式显示」卡片跟它一起开关。</summary>
+    /// <para>没有可切的目标时关联的行显示策略也没有意义，所以整张卡片都不出现。</para>
+    internal bool GpuModeSwitchRowAvailable
+    {
+        get
+        {
+            if (_gpuModeRowVisibleCache.HasValue)
+            {
+                return _gpuModeRowVisibleCache.Value;
+            }
+
+            try
+            {
+                var hw = _backendProbe?.Hw;
+                bool igpuOnlyMachine = hw != null
+                    && L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu
+                    && !hw.DgpuEverPresent;
+                bool gpuSwitchSupported = L_Mechrevo.WpfP0.Services.WpfBackend.FeatureOrHardware(
+                    "GpuModeSwitch",
+                    hw?.CanOfferGpuModeSwitch ?? (L_Mechrevo.WpfP0.Services.WpfBackend.CapabilityFlag("DgpuDirect")
+                        || L_Mechrevo.WpfP0.Services.WpfBackend.CapabilityFlag("IgpuOnly")
+                        || L_Mechrevo.WpfP0.Services.WpfBackend.CapabilityFlag("GpuHotSwap")));
+                return gpuSwitchSupported && !igpuOnlyMachine;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    /// <summary>显卡段刷新时回填，跟 GpuModeRow 的可见性同源。</summary>
+    private bool? _gpuModeRowVisibleCache;
+
+    /// <summary>声明表里写死没有 Logo 灯通道（code-01 / wujie-x 这类）。</summary>
+    internal bool LogoDeclaredNone => WpfBackend.IsDeclaredAbsent("logoLight");
+    internal bool LightbarDeclaredNone => WpfBackend.IsDeclaredAbsent("lightbar");
+
+    internal bool IsTongfangFamilyForSettings => WpfBackend.ShowControlModeCard;
 
     /// <summary>控制模式卡片的判定依据，仅用于诊断日志。</summary>
     internal string ControlModeCardReason => L_Mechrevo.WpfP0.Services.WpfBackend.ControlModeSwitchReason;
     private bool _overlayPreloaded;
-    private bool _appClosing;
+    private volatile bool _appClosing;
     private bool _gpuBootChecksStarted;
     private bool _wideMode;
     private TrayIconService? _trayIcon;
@@ -95,13 +132,18 @@ public partial class OriginalStyleWindow : Window
     private readonly DispatcherTimer _lightingIdleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     // 小窗传感器读数：250 ms 问一次共享快照，只有"快照真的变了"才更新那两行（不挂 2 s 的整页心跳）。
     private readonly DispatcherTimer _miniSensorTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    // UI 线程看门狗：定时器本身跑在 UI 线程上，所以“该来没来”就等于界面被占住了。
+    private readonly DispatcherTimer _uiWatchdog = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly System.Diagnostics.Stopwatch _uiWatch = System.Diagnostics.Stopwatch.StartNew();
+    private long _uiWatchLast;
     private L_Mechrevo.WpfP0.Services.SensorSnapshot? _lastMiniSnapshot;
     private long _miniLastPushTick;
     private bool _lightingIdleSuspended;
-    private long _lastLightingConnectionGeneration;
+    private long _lastLightingConnectionGeneration = -1;
+    private WeakReference<BackendProbe>? _lastLightingProbe;
     private long _lastLightingRestoreTick;
     private readonly long _bootTick = Environment.TickCount64;
-    private bool _hidStartupDeferred;
+    private bool _gcuStartupDeferred;
     private readonly bool?[] _pendingChannelPower = new bool?[4];
     private readonly long[] _pendingChannelTick = new long[4];
     private System.Windows.Interop.HwndSource? _powerBroadcastSource;
@@ -146,11 +188,21 @@ public partial class OriginalStyleWindow : Window
     /// 硬件层能力位 + Intel 星耀的静态身份（XingyaoLocalReady 要等后端就绪才置位，启动早期会漏）。
     /// 判据只在这里定义一次，别在各分支里再手写一遍。
     /// </summary>
+    /// <summary>固件里没有独立自定义档位的机型（无界全系）：按机型身份判定，⛔ 不依赖后端是否就绪。</summary>
+    private static bool HasNoFirmwareCustomSlot()
+    {
+        var caps = MechrevoLite.Contracts.MechrevoDeviceCapabilities.Current;
+        string text = ((caps.Model ?? string.Empty) + "|" + (caps.BaseboardProduct ?? string.Empty)
+            + "|" + (caps.SystemFamily ?? string.Empty) + "|" + (caps.SystemSku ?? string.Empty)).ToUpperInvariant();
+        return text.Contains("WUJIE") || text.Contains("无界");
+    }
     private static bool LocalOnlyCustomMachine =>
         L_Mechrevo.WpfP0.Services.WpfBackend.MachineCustomModeIsLocalOnly
         || (L_Mechrevo.WpfP0.Services.WpfBackend.IsIntelCpu()
             && !L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsNucUmiFamily
-            && L_Mechrevo.WpfP0.Services.WpfBackend.IsXingyaoPlatform);
+            && L_Mechrevo.WpfP0.Services.WpfBackend.IsXingyaoPlatform)
+        // 无界这类机型即使后端没就绪（EC-only 首页）也没有固件自定义槽位：按静态身份兜一层。
+        || HasNoFirmwareCustomSlot();
     private long _lastPerfKeyOsdTick;
     private long _lastSwitchModeOsdTick;
     private int _lastKeyboardBrightnessOsd = -2;
@@ -169,14 +221,15 @@ public partial class OriginalStyleWindow : Window
     }
     private int _lastTouchpadOsd = -2;
     private int _lastFnLockOsd = -2;
-    private int _lastMicOsd = -2;
-    private long _lastMicHotkeyTick;
     private long _lastAirplaneHotkeyTick;
     private long _lastNumpadHotkeyTick;
     private long _lastBrightnessHotkeyTick;
     private int _lastKbdHotkeyLevel = -1;
     private readonly HashSet<MechrevoLite.Helpers.RadioSwitchKind> _radioOsdPrimed = new();
     private bool _modeSwitchInFlight;
+
+    /// <summary>点自定义到档位生效之间置位：这期间不重绘档位高亮。</summary>
+    private bool _customUiOpening;
     private int _modeRequestId;
     private string _ecLocalModeDetail = "";
 
@@ -238,7 +291,7 @@ public partial class OriginalStyleWindow : Window
     private bool? _chargeLimitChannelProbe;
     private long _chargeLimitChannelProbeTick;
     private BackendProbe? _backendProbe;
-    private PerformanceKeyService? _performanceKey;
+    private IDisposable? _performanceKey;
     // 托盘/后台默认 2s；悬浮窗打开时临时提到 1s。
     private readonly DispatcherTimer _backendTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
     // GCU 性能键兜底：不依赖界面可见性/ACPI 事件，700ms 观察实际档位。
@@ -253,7 +306,7 @@ public partial class OriginalStyleWindow : Window
     private readonly DispatcherTimer _statusResetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
     private readonly string _statusResetText = L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseVersion.Split('-')[^1];
     private bool _connectAttempting;
-    private enum BackendRoute { None, Gcu, Ec }
+    private enum BackendRoute { None, Gcu, Ec, Local }
     private BackendRoute _backendRoute = BackendRoute.None;
 
     /// <summary>EC 模式已开启（不代表路由已经落到 EC）。</summary>
@@ -339,6 +392,7 @@ public partial class OriginalStyleWindow : Window
             System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
         statusTextDescriptor?.AddValueChanged(StatusText, (_, _) => ScheduleStatusReset());
         Loaded += (_, _) => ScheduleStatusReset();
+        Loaded += (_, _) => StartSilentUpdateCheckIfAllowed();
         Closed += (_, _) =>
         {
             _statusResetTimer.Stop();
@@ -372,12 +426,14 @@ public partial class OriginalStyleWindow : Window
             ApplyRoundedCorners();
         };
         ApplyDarkTitleBar(_dark);
-        UpdateTitleIcon();
         ApplyDockOpacity();
         MigrateButtonOpacityDefault();
         ApplyButtonOpacity();
-        _gcuModeOsdTimer.Tick += (_, _) => PollGcuModeOsd();
+        _gcuModeOsdTimer.Tick += (_, _) => TimedUiAction("PollGcuModeOsd", PollGcuModeOsd);
         _gcuModeOsdTimer.Start();
+        MechrevoLite.Helpers.MicrophoneService.MutedChanged += OnMicMutedChanged;
+        MechrevoLite.Helpers.MicrophoneService.StartMonitoring();
+        Closed += (_, _) => StopAcpiAndMicrophoneMonitoring();
         LockKeyOsdService.Changed += OnLockKeyChanged;
         MechrevoLite.Helpers.RadioSwitch.StateChanged += OnRadioStateChanged;
         _backendTimer.Tick += (_, _) =>
@@ -396,16 +452,29 @@ public partial class OriginalStyleWindow : Window
                 L_Mechrevo.WpfP0.Services.MemoryTrimService.TrimIfIdle(idle: true);
                 return;
             }
-            using (UiTrace.Phase("mini-tick"))
+            _ = RefreshFromBackendAsync();
+        };
+        _lightingIdleTimer.Tick += (_, _) => _ = CheckLightingIdleAsync();
+        _lightingIdleTimer.Start();
+        _uiWatchLast = _uiWatch.ElapsedMilliseconds;
+        _uiWatchdog.Tick += (_, _) =>
+        {
+            long nowTick = _uiWatch.ElapsedMilliseconds;
+            long drift = nowTick - _uiWatchLast - 100;
+            _uiWatchLast = nowTick;
+            if (drift >= 400)
             {
-                RefreshFromBackend();
+                Logger.WriteError("[ui-stall] UI 线程卡 " + drift + "ms");
             }
         };
-        _lightingIdleTimer.Tick += (_, _) => CheckLightingIdle();
-        _lightingIdleTimer.Start();
+        _uiWatchdog.Start();
+        MechrevoLite.Update.UpdateChecker.UpdateAvailabilityChanged += OnUpdateAvailabilityChanged;
+        Closed += (_, _) => MechrevoLite.Update.UpdateChecker.UpdateAvailabilityChanged -= OnUpdateAvailabilityChanged;
+        Loaded += (_, _) => SetUpdateBadge(MechrevoLite.Update.UpdateChecker.HasAvailableUpdate);
+        Logger.WriteError("[boot-trace] 主窗口就绪");
         _backendRetryTimer.Tick += async (_, _) =>
         {
-            if (MechrevoLite.Hardware.GcuEcMode.ConnectRetrySuppressed)
+            if (WpfBackend.GcuConnectRetrySuppressed)
             {
                 _backendRetryTimer.Stop();
                 return;
@@ -421,6 +490,7 @@ public partial class OriginalStyleWindow : Window
         };
         IsVisibleChanged += (_, _) =>
         {
+            if (IsVisible) RefreshFromBackend();
             Dispatcher.BeginInvoke(new Action(() =>
             {
                 bool consumer = HasVisibleSensorConsumer();
@@ -600,7 +670,7 @@ public partial class OriginalStyleWindow : Window
             _ = Dispatcher.BeginInvoke(new Action(() => _ = ConnectBackendAsync()), System.Windows.Threading.DispatcherPriority.Background);
             _ = RestoreFanBoostQuickOnStartupAsync();
             // 小窗读数自己的节拍：只读传感器缓存快照，不跟着 2 s 的整页心跳走。
-            _miniSensorTimer.Tick += (_, _) => PumpMiniSensorLines();
+            _miniSensorTimer.Tick += (_, _) => TimedUiAction("PumpMiniSensorLines", PumpMiniSensorLines);
             _miniSensorTimer.Start();
             // 静默开机启动只驻留托盘，不在这里弹宽屏；否则会出现“宽屏一闪又消失”。
             if (!L_Mechrevo.WpfP0.Services.StartupPopupGate.IsStartupLaunch
@@ -774,6 +844,12 @@ public partial class OriginalStyleWindow : Window
         if (UiQaShowAll.Enabled) return true;
         if (L_Mechrevo.WpfP0.Services.WpfBackend.GcuActive
             && L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.Gen50)
+        {
+            return true;
+        }
+        // 50 系：托盘与界面的「静音狂暴」以本机通道是否应答为准（能力位可能没填）。
+        if (L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.Gen50
+            && L_Mechrevo.WpfP0.Services.WpfBackend.TurboSubModeSupported())
         {
             return true;
         }
@@ -1175,9 +1251,18 @@ public partial class OriginalStyleWindow : Window
         return Math.Clamp(light * 25, 0, 100) + "%";
     }
 
-    internal async Task<bool> WideApplyLightAsync(string topic, string effect, int light, int speed, int colorArgb, bool on, bool channelPowerOsd = false)    {
+    internal async Task<bool> WideApplyLightAsync(string topic, string effect, int light, int speed, int colorArgb, bool on, bool channelPowerOsd = false)
+    {
+        if (L_Mechrevo.WpfP0.Services.LightPreviewMode.Enabled)
+        {
+            // 预览版不下发：只回报成功，硬件一条命令都不发。
+            Logger.WriteErrorIfChanged("light-preview", "[light-preview] 跳过下发 · " + topic + " effect=" + effect
+                + " light=" + light + " speed=" + speed + " on=" + on);
+            return true;
+        }
         var hw = _backendProbe?.Hw;
         BackendProbe? probe = _backendProbe;
+        InvalidateBackendRefresh();
         if (probe == null)
         {
             return false;
@@ -1539,20 +1624,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     /// 限充为步进三档方案（位对式）⇒ 只给三档按钮，不给「无极限充」滑块/实验行。
     /// <para>该方案只有固定档位，没有可写的百分比寄存器 ⇒ 滑块填任何值都只能折算成三档，留着反而误导。</para>
     /// </summary>
-    internal static bool ChargeLimitUsesSteppedLevels
-    {
-        get
-        {
-            try
-            {
-                return MechrevoLite.Hardware.EcChargeLimit.UsesSteppedLevels;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-    }
+    internal static bool ChargeLimitUsesSteppedLevels => WpfBackend.ChargeLimitUsesSteppedLevels;
 
     /// <summary>
     /// ⭐⭐ 2026-10-26（task-18）：电池「无极限充（实验行 ＋ 滑块）」是否应显示/创建 ✅
@@ -1677,7 +1749,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         try
         {
             StatusText.Text = WpfStrings.UpdateChecking;
-            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckGitHubAsync(force: true);
+            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckSourcesAsync(force: true);
             if (info == null)
             {
                 string noResult = WpfStrings.UpdateCheckFailedPrefix + WpfStrings.UpdateCheckNoResult;
@@ -1686,8 +1758,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             }
             if (!info.UpdateAvailable)
             {
+                // 没有更新也把窗口打开，显示服务器上最新那版的内容，而不是只留一行状态字。
                 string latest = WpfStrings.UpdateLatestPrefix + L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseVersion;
                 StatusText.Text = latest;
+                new UpdateWindow(info) { Owner = this }.ShowDialog();
                 return latest;
             }
             new UpdateWindow(info) { Owner = this }.ShowDialog();
@@ -1856,17 +1930,16 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             var hw = _backendProbe?.Hw;
             bool thresholdBackend = ChargeLimitUsesWmiMailbox;
             // 宝龙达三档是“写阈值”语义：高亮由上下限文本框反推；GCU 保持原固件三档逻辑。
-            if (thresholdBackend && ChargeLimitInputRow.Visibility == Visibility.Visible
-                && int.TryParse(ChargeLimitHighBox.Text.Trim(), out int high))
+            if (thresholdBackend && ChargeLimitInputRow.Visibility == Visibility.Visible)
             {
-                mode = ChargeLimitSwitch.IsChecked == true ? ModeForPercent(high) : 0;
+                mode = BaolongdaPresetMode();
             }
             // 星耀三档同样按自身 PMC2 文本框反推。
             if (IsXingyaoPlatform
                 && XingyaoChargeHighBox.Visibility == Visibility.Visible
                 && int.TryParse(XingyaoChargeHighBox.Text.Trim(), out int xyHigh))
             {
-                mode = XingyaoChargeEnable.IsChecked == true ? ModeForPercent(xyHigh) : 0;
+                mode = XingyaoChargeEnable.IsChecked == true ? ModeForPercentExact(xyHigh) : 0;
             }
             // 无极限充/EC 限充生效时，三档是 EC 上限值来源，高亮必须跟选定百分比走。
             if (ChargeSliderToggle.IsChecked == true)
@@ -1900,6 +1973,52 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         if (percent >= 90) return 0;
         if (percent >= 70) return 1;
         return 2;
+    }
+
+    /// <summary>三档高亮只认精确预设（100/80/60）：阈值被改成别的值时不亮任何一档。</summary>
+    /// <summary>宝龙达三档：上下限与开关仍等于预设组合才高亮，改过值就不亮任何一档。</summary>
+    private int BaolongdaPresetMode()
+    {
+        if (ChargeLimitSwitch == null || ChargeLimitLowBox == null || ChargeLimitHighBox == null)
+        {
+            return -1;
+        }
+        if (!int.TryParse(ChargeLimitLowBox.Text.Trim(), out int low)
+            || !int.TryParse(ChargeLimitHighBox.Text.Trim(), out int high))
+        {
+            return -1;
+        }
+        if (ChargeLimitSwitch.IsChecked != true)
+        {
+            return 0;
+        }
+        if (low == 75 && high == 80)
+        {
+            return 1;
+        }
+        if (low == 55 && high == 60)
+        {
+            return 2;
+        }
+        return -1;
+    }
+
+    /// <summary>宝龙达阈值文本被改动：立即按预设比对刷新三档高亮。</summary>
+    private void ChargeLimitBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (_syncingBatteryLimit || !ChargeLimitUsesWmiMailbox)
+        {
+            return;
+        }
+        ApplyBatteryModeHighlight(BaolongdaPresetMode(), fromPanel: true);
+    }
+
+    private static int ModeForPercentExact(int percent)
+    {
+        if (percent >= 100) return 0;
+        if (percent == 80) return 1;
+        if (percent == 60) return 2;
+        return -1;
     }
 
     private void SetBatteryLimitTexts(int low, int high, bool enabled)
@@ -1976,17 +2095,18 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void ApplyBatteryModeHighlight(int mode)
+    private void ApplyBatteryModeHighlight(int mode, bool fromPanel = false)
     {
         // 用户刚点过档位：这段时间内高亮只认用户选的档，不被后端回包或滑块反推改掉。
-        bool locked = BatteryModeLocked;
+        // 面板值比对（宝龙达上下限）例外：改了阈值就要立刻取消高亮。
+        bool locked = !fromPanel && BatteryModeLocked;
         if (locked)
         {
             mode = _batteryModeLockedMode;
         }
         // 无极限充开启时，三档按钮只是 60/80/100 的快捷高亮；
         // 滑块在其它阈值时保持三个按钮都不高亮，避免误显示成某一档。
-        else if (ChargeSliderToggle?.IsChecked == true && BatteryLimitSlider != null)
+        else if (!fromPanel && ChargeSliderToggle?.IsChecked == true && BatteryLimitSlider != null)
         {
             int percent = (int)Math.Round(BatteryLimitSlider.Value);
             mode = percent switch
@@ -2082,6 +2202,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _syncingBrightness = false;
         // 程序化回写滑块时上面的 ValueChanged 会被 _syncingBrightness 跳过；宽屏必须在这里
         // 真正下发亮度，否则两个滑块都只是改 UI、硬件不变。
+        InvalidateBackendRefresh();
         try
         {
             if (_services != null) { DashboardCommands.SetBrightness(value); } else { ScreenBrightness.Set(value); }
@@ -2153,24 +2274,23 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     /// <summary>GCU 机型的 EC 限充传输开关（与宝龙达阈值面板是两套）。</summary>
     internal bool WideEcTransportSupported => EcTransportHardwareAvailable();
 
-    internal bool SupportsMiniled
+    internal bool SupportsMiniled => ReadMiniledSupport(_backendProbe, _services);
+
+    private static bool ReadMiniledSupport(BackendProbe? probe, AppServices? services)
     {
-        get
+        // 本地 ACPI 探测成功即显示，不受后端声明压制。
+        if (probe?.Hw != null && L_Mechrevo.WpfP0.Services.WpfBackend.QueryLocalDimmingSupport())
         {
-            // 本地 ACPI 探测成功即显示，不受后端声明压制。
-            if (_backendProbe?.Hw != null && L_Mechrevo.WpfP0.Services.WpfBackend.QueryLocalDimmingSupport())
-            {
-                return true;
-            }
-            // 本地明确读不到通道（读成功但支持位为空）⇒ 以本地为准，不让能力表硬撑显示。
-            if (L_Mechrevo.WpfP0.Services.WpfBackend.LocalDimmingChannelState == false)
-            {
-                return false;
-            }
-            bool legacy = L_Mechrevo.WpfP0.Services.WpfBackend.SupportsLocalDimming
-                || L_Mechrevo.WpfP0.Services.WpfBackend.CapabilityFlag("LocalDimming");
-            return _services?.Display.ResolveMiniLedSupport(legacy) ?? legacy;
+            return true;
         }
+        // 本地明确读不到通道（读成功但支持位为空）⇒ 以本地为准，不让能力表硬撑显示。
+        if (L_Mechrevo.WpfP0.Services.WpfBackend.LocalDimmingChannelState == false)
+        {
+            return false;
+        }
+        bool legacy = L_Mechrevo.WpfP0.Services.WpfBackend.SupportsLocalDimming
+            || L_Mechrevo.WpfP0.Services.WpfBackend.CapabilityFlag("LocalDimming");
+        return services?.Display.ResolveMiniLedSupport(legacy) ?? legacy;
     }
 
     /// <summary>OEM 校色：GCU/EC 后端声明的校色能力。</summary>
@@ -2192,6 +2312,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
+        InvalidateBackendRefresh();
         AutoRefreshSwitch.Visibility = SupportsAutoRefresh ? Visibility.Visible : Visibility.Collapsed;
         SyncRefreshRateState();
     }
@@ -2206,6 +2327,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     internal async Task<bool> SetMiniledAsync(bool on)
     {
         BackendProbe? probe = _backendProbe;
+        InvalidateBackendRefresh();
         if (probe?.Hw == null)
         {
             return false;
@@ -2259,8 +2381,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
                 return;
             }
-            bool want = MechrevoLite.AppConfig.Get("fanboost_quick") == 1;
             await Task.Delay(1500);
+            bool want = MechrevoLite.AppConfig.Get("fanboost_quick") == 1;
             var probe = _backendProbe;
             if (probe == null || !probe.SupportsQuick("fanboost"))
             {
@@ -2280,14 +2402,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     /// <summary>同步分区控光/Overdrive 这一行：各自按能力显示，两个都没有就整行隐藏。</summary>
-    private void RefreshMiniledSwitch()
+    private void RefreshMiniledSwitch(bool? sampledMiniled = null, bool? sampledOverdrive = null)
     {
         if (MiniledRow == null || MiniledSwitch == null)
         {
             return;
         }
-        bool miniledSupported = SupportsMiniled;
-        bool overdriveSupported = SupportsLcdOverdrive;
+        bool miniledSupported = sampledMiniled ?? SupportsMiniled;
             // 分区控光与 Overdrive 互不绑定：各自按自己的能力决定显示与否。
             MiniledRow.Visibility = miniledSupported ? Visibility.Visible : Visibility.Collapsed;
         if (MiniledLabel != null)
@@ -2316,7 +2437,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 : string.Empty;
             MiniledHint.Visibility = needRetry ? Visibility.Visible : Visibility.Collapsed;
         }
-        RefreshOverdriveSwitch();
+        RefreshOverdriveSwitch(sampledOverdrive);
     }
 
     private bool _syncingOverdrive;
@@ -2360,13 +2481,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     /// <summary>同步 Overdrive 这一格：常显（便于核对通道），状态取硬件当前值。</summary>
-    private void RefreshOverdriveSwitch()
+    private void RefreshOverdriveSwitch(bool? sampledSupport = null)
     {
         if (OverdriveSwitch == null)
         {
             return;
         }
-        bool supported = SupportsLcdOverdrive;
+        bool supported = sampledSupport ?? SupportsLcdOverdrive;
         if (OverdriveLabel != null)
         {
             OverdriveLabel.Visibility = supported ? Visibility.Visible : Visibility.Collapsed;
@@ -2460,15 +2581,85 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         ShowCompactWindow();
     }
 
+    private (CheckBox? Toggle, int Index) FindLightPowerSwitch(string topic) => topic switch
+    {
+        LightingTopics.Keyboard => (KeyboardLightSwitch, -1),
+        LightingTopics.Lightbar => (LightStripSwitch, 0),
+        LightingTopics.Logo => (LogoLightSwitch, 1),
+        LightingTopics.Hinge => (LightHingeSwitch, 2),
+        LightingTopics.Sync => (LightSyncSwitch, 3),
+        _ => (null, -1)
+    };
+
+    internal bool? DisplayedLightPower(string topic) => FindLightPowerSwitch(topic).Toggle?.IsChecked;
+
+    internal void ObserveLightPower(string topic, Window editor, Action<bool> update)
+    {
+        if (FindLightPowerSwitch(topic).Toggle is not { } toggle)
+        {
+            return;
+        }
+        void OnChanged(object sender, RoutedEventArgs e) => update(toggle.IsChecked == true);
+        toggle.Checked += OnChanged;
+        toggle.Unchecked += OnChanged;
+        editor.Closed += (_, _) =>
+        {
+            toggle.Checked -= OnChanged;
+            toggle.Unchecked -= OnChanged;
+        };
+        update(toggle.IsChecked == true);
+    }
+
+    internal void BindLightPower(string topic, ToggleButton target)
+    {
+        if (FindLightPowerSwitch(topic).Toggle is { } source)
+        {
+            target.SetBinding(ToggleButton.IsCheckedProperty, new System.Windows.Data.Binding(nameof(ToggleButton.IsChecked))
+            {
+                Source = source,
+                Mode = System.Windows.Data.BindingMode.OneWay
+            });
+        }
+    }
+
+    internal void ShowAppliedLightPower(string topic, bool on)
+    {
+        var (toggle, index) = FindLightPowerSwitch(topic);
+        if (toggle == null || toggle.IsChecked == on)
+        {
+            return;
+        }
+        // 沿用主开关的等待回读机制，避免状态包尚未更新时覆盖已确认的显示。
+        if (index >= 0)
+        {
+            InvalidateBackendRefresh();
+            _pendingChannelPower[index] = on;
+        }
+        else
+        {
+            InvalidateBackendRefresh();
+            _pendingKeyboardPower = on;
+        }
+        toggle.IsChecked = on;
+    }
+
     private void OpenLightEditor(string topic, string title, (string Effect, string Name)[] effects)
     {
         try
         {
             _ = L_Mechrevo.WpfP0.Services.WpfBackend.Service?.RequestLightStatus(topic);
-            new LightEditorWindow(topic, title, effects, false,
+            if (L_Mechrevo.WpfP0.Services.LightPreviewMode.Enabled && effects.Length == 0)
+            {
+                // 预览版没有真实后端，给一组默认灯效，避免下拉框空白。
+                effects = new[] { ("0", "常亮"), ("1", "呼吸"), ("2", "流光"), ("3", "跑马") };
+            }
+            // 白光键盘（含声明表标定的无界 X）走白光分支：只留电源 + 两档亮度，⛔ 不再挂单分区那套。
+            var editor = new LightEditorWindow(topic, title, effects, EcKeyboardWhite,
                 (applyTopic, applyEffect, applyLight, applySpeed, applyColor, applyOn) =>
                     WideApplyLightAsync(applyTopic, applyEffect, applyLight, applySpeed, applyColor, applyOn))
-            { Owner = this }.ShowDialog();
+            { Owner = this };
+            editor.ObservePowerFrom(this);
+            editor.ShowDialog();
         }
         catch (Exception ex)
         {
@@ -2642,6 +2833,20 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _overlayWindow?.ApplyAppearance(opacity, mode, intervalMs, resetPosition);
     }
 
+    /// <summary>设置界面改悬浮窗显示项目时调用；悬浮窗还没创建就只存配置，创建时按配置恢复。</summary>
+    internal void ApplyOverlayItems(int mask)
+    {
+        try
+        {
+            MechrevoLite.AppConfig.Set("overlay_items", mask | OverlayWindow.ItemsMarker);
+            MechrevoLite.AppConfig.Flush();
+        }
+        catch
+        {
+        }
+        _overlayWindow?.ApplyItemMask(mask);
+    }
+
     private void ToggleTrayOverlay()
     {
         EnsureOverlayWindow();
@@ -2755,6 +2960,20 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _appClosing = true;
         FlushPendingBatteryLimit();
         base.OnClosing(e);
+        if (e.Cancel)
+        {
+            _appClosing = false;
+            return;
+        }
+        StopAcpiAndMicrophoneMonitoring();
+    }
+
+    private void StopAcpiAndMicrophoneMonitoring()
+    {
+        MechrevoLite.Helpers.MicrophoneService.MutedChanged -= OnMicMutedChanged;
+        MechrevoLite.Helpers.MicrophoneService.StopMonitoring();
+        _performanceKey?.Dispose();
+        _performanceKey = null;
     }
 
     private IntPtr PowerBroadcastHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -2877,7 +3096,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     Logger.WriteLine("[lid] HID 键盘实例不可用 ⇒ 合盖关灯安全跳过（不伪造）");
                     return;
                 }
-                rgb.StopCurrentEffect();
+                await Task.Run(rgb.StopCurrentEffect);
                 rgb.KbPowerSyncFromHardware(false);
                 return;
             }
@@ -2905,7 +3124,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             KeyboardLightSwitch.IsChecked = true;
             _syncingLighting = false;
             // 休眠会让 HID 句柄失效（写入不报错但设备不响应）⇒ 先重连再重放，不能只重放。
-            bool hidReconnected = L_Mechrevo.WpfP0.Services.WpfBackend.ReconnectHidKeyboardForResume();
+            bool hidReconnected = await Task.Run(WpfBackend.ReconnectHidKeyboardForResume);
             Logger.WriteError("[light] 唤醒重放：HID 重连=" + hidReconnected);
             await ApplyKeyboardLightAsync(showStatus: false);
         }
@@ -3358,7 +3577,9 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        ChargeGatePinToggle.Visibility = sliderVisible ? Visibility.Visible : Visibility.Collapsed;
+        // 无界：0x7C3 写成 4 会让功能键错乱（实测），钉住开关不显示（隐藏保留，功能代码不删）。
+        bool hidePin = !WpfBackend.ChargeLimitSliderAllowed;
+        ChargeGatePinToggle.Visibility = (sliderVisible && !hidePin) ? Visibility.Visible : Visibility.Collapsed;
         try
         {
             ChargeGatePinToggle.IsChecked = WpfBackend.ChargeGateEnabled;
@@ -3395,6 +3616,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private void ApplyBatteryLimitVisibility()
     {
+        // 声明表把限充写成 none ⇒ 本机没有这条路（寄存器布局未确认），电池整块先不显示。
+        // 未声明的机型一律 false ⇒ 界面与改动前一致。
+        if (!WpfBackend.ShowChargeLimitCard)
+        {
+            BatterySection.Visibility = Visibility.Collapsed;
+            return;
+        }
         bool supported = false;
         try
         {
@@ -3637,6 +3865,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             ChargeLimitSwitch.IsEnabled = true;
             ChargeLimitApplyButton.IsEnabled = true;
+            if (ChargeLimitUsesWmiMailbox)
+            {
+                ApplyBatteryModeHighlight(BaolongdaPresetMode(), fromPanel: true);
+            }
         }
     }
 
@@ -3675,6 +3907,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             ChargeLimitSwitch.IsEnabled = true;
             ChargeLimitApplyButton.IsEnabled = true;
+            if (ChargeLimitUsesWmiMailbox)
+            {
+                ApplyBatteryModeHighlight(BaolongdaPresetMode(), fromPanel: true);
+            }
         }
     }
 
@@ -3702,6 +3938,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             ChargeLimitSwitch.IsEnabled = true;
             ChargeLimitApplyButton.IsEnabled = true;
+            if (ChargeLimitUsesWmiMailbox)
+            {
+                ApplyBatteryModeHighlight(BaolongdaPresetMode(), fromPanel: true);
+            }
         }
     }
 
@@ -3729,8 +3969,39 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         return _backendProbe != null && await _backendProbe.SetLightbarEffectAsync(effect);
     }
 
+	/// <summary>GCU 不在线时的本地灯光兜底（灯带/Logo/铰链走 HID 或 EC 本地通道）。</summary>
+	private bool TryApplyLocalLight(string topic, string effect, bool on)
+	{
+		try
+		{
+			if (_services == null)
+			{
+				return false;
+			}
+
+			int light = 4;
+			int speed = 1;
+			int color = unchecked((int)0xFFFFFFFF);
+			bool ok = _services.Lighting.TryApplyLocalLightChannel(topic, effect, on, light, speed, color, out string detail);
+			Logger.WriteErrorIfChanged("light-local-" + topic,
+				"[light-local] " + topic + " effect=" + effect + " on=" + on
+				+ " ⇒ " + (ok ? "已下发" : "失败：" + detail));
+			return ok;
+		}
+		catch (Exception ex)
+		{
+			Logger.WriteLine("[light-local] 兜底异常: " + ex.Message);
+			return false;
+		}
+	}
+
     private async Task<bool> SetLogoEffectServiceAsync(string effect)
     {
+		// EC 模式：直接走本地通道（MQTT 只在 GCU 模式用）。
+		if (WpfBackend.EcModeActive)
+		{
+			return TryApplyLocalLight("HidLightbar_Logo/Ctrl", effect, true);
+		}
         if (_services != null)
         {
             return (await _services.Lighting.SetLogoEffectAsync(effect)).Ok;
@@ -3740,6 +4011,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private async Task<bool> SetHingeEffectServiceAsync(string effect)
     {
+		// EC 模式：直接走本地通道（MQTT 只在 GCU 模式用）。
+		if (WpfBackend.EcModeActive)
+		{
+			return TryApplyLocalLight("HidLightbar_Hinge/Ctrl", effect, true);
+		}
         if (_services != null)
         {
             return (await _services.Lighting.SetHingeEffectAsync(effect)).Ok;
@@ -3767,6 +4043,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private async Task<bool> SetLightPowerServiceAsync(string topic, bool on)
     {
+		// EC 模式：灯光只走本地通道（MQTT 只在 GCU 模式用），不先发一条注定失败的报文。
+		if (WpfBackend.EcModeActive)
+		{
+			string savedEffect = "Single";
+			try { savedEffect = _services?.Lighting.LoadChannelEffect(topic, "Single") ?? "Single"; } catch { }
+			return TryApplyLocalLight(topic, on ? savedEffect : "Off", on);
+		}
         if (_services != null)
         {
             L_Mechrevo.WpfP0.Services.IntentResult result =
@@ -3839,6 +4122,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             _batteryLimitDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
             _batteryLimitDebounce.Tick += BatteryLimitDebounce_Tick;
         }
+        InvalidateBackendRefresh();
         _batteryLimitPendingPercent = percent;
         _batteryLimitDebounce.Stop();
         _batteryLimitDebounce.Start();
@@ -3896,16 +4180,28 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
                 return;
             }
-            if (ScreenBrightness.TryGet(out int brightness)
-                && Math.Abs(BrightnessSlider.Value - brightness) >= 0.5)
-            {
-                _syncingBrightness = true;
-                BrightnessSlider.Value = Math.Clamp(brightness, 0, 100);
-                BrightnessText.Text = brightness + "%";
-                _syncingBrightness = false;
-            }
+            if (ScreenBrightness.TryGet(out int brightness)) RenderBrightness(brightness);
         }
         catch
+        {
+            _syncingBrightness = false;
+        }
+    }
+
+    private void RenderBrightness(int brightness)
+    {
+        if (BrightnessSlider == null || BrightnessSlider.IsMouseCaptureWithin
+            || Math.Abs(BrightnessSlider.Value - brightness) < 0.5)
+        {
+            return;
+        }
+        _syncingBrightness = true;
+        try
+        {
+            BrightnessSlider.Value = Math.Clamp(brightness, 0, 100);
+            BrightnessText.Text = brightness + "%";
+        }
+        finally
         {
             _syncingBrightness = false;
         }
@@ -3923,6 +4219,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
+        InvalidateBackendRefresh();
         try
         {
             if (_services != null) { _services.Display.SetBrightness(value); } else { ScreenBrightness.Set(value); }
@@ -4059,8 +4356,18 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
                 _pendingMode = 3;
                 _pendingModeTick = Environment.TickCount64;
-                await SwitchModeAsync(3);
-                await OpenCustomModeFormAsync(switchMode: true);
+                // 从点击到自定义档真正生效之间，记忆与回读都还是旧档：这段窗口不重绘高亮，
+                // 否则界面会先回弹到内置档，再跳回自定义。
+                _customUiOpening = true;
+                try
+                {
+                    await SwitchModeAsync(3);
+                    await OpenCustomModeFormAsync(switchMode: true);
+                }
+                finally
+                {
+                    _customUiOpening = false;
+                }
                 return;
             }
             if (mode >= 0 && _backendProbe != null)
@@ -4132,40 +4439,64 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _customModeWindow.BindMode(id);
     }
 
-    private void SyncGpuDbForMode(int mode, string reason)
+    private readonly SemaphoreSlim _gpuDbGate = new(1, 1);
+    private long _lastDbConnectionGeneration = -1;
+    private WeakReference<BackendProbe>? _lastDbProbe;
+
+    private async Task SyncGpuDbForModeAsync(int mode, string reason, bool periodic = false)
     {
+        if (mode is < 0 or > 2 || _appClosing || _backendProbe is not { } probe) return;
+        BackendRoute route = _backendRoute;
+        var link = probe.ReadRefreshLink();
+        if (link.Identity == null || (!link.GcuConnected && route != BackendRoute.Ec)) return;
+        long generation = link.Generation;
+        int modeRequest = _modeRequestId;
+        long modeTick = _pendingModeTick;
+        bool Current() => !_appClosing && ReferenceEquals(probe, _backendProbe)
+            && link == probe.ReadRefreshLink() && route == _backendRoute
+            && modeRequest == Volatile.Read(ref _modeRequestId) && modeTick == Volatile.Read(ref _pendingModeTick);
+        if (periodic)
+        {
+            if (!await _gpuDbGate.WaitAsync(0)) return;
+        }
+        else
+        {
+            await _gpuDbGate.WaitAsync();
+        }
         try
         {
-            // 原版只在视觉档 0/1/2（平衡/狂暴/静音）联动 DB；自定义档 3/4 不碰。
-            if (mode < 0 || mode > 2 || _backendProbe?.Hw == null
-                || (!_backendProbe.Hw.IsGcuConnected && _backendRoute != BackendRoute.Ec))
+            if (!Current() || (_lastDbVisualMode == mode && _lastDbConnectionGeneration == generation
+                && _lastDbProbe != null && _lastDbProbe.TryGetTarget(out var lastProbe) && ReferenceEquals(lastProbe, probe)))
             {
                 return;
             }
-            L_Mechrevo.WpfP0.Services.WpfBackend.Attach(_backendProbe.Hw, _backendProbe.Service);
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.GpuDbAvailable)
+            bool attempted = await Task.Run(() =>
             {
-                Logger.WriteLineIfChanged("db-skip",
-                    "[db] 跳过：gen=" + (L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration?.ToString() ?? "?")
-                    + " · gcuVariant=" + L_Mechrevo.WpfP0.Services.WpfBackend.GcuVariant
-                    + " · gcu=" + (L_Mechrevo.WpfP0.Services.WpfBackend.MachineGcuConnected));
-                return;
-            }
-            if (mode == _lastDbVisualMode)
+                if (!WpfBackend.GpuDbAvailable || !Current()) return false;
+                WpfBackend.GpuDbSyncForVisualMode(mode, reason);
+                return true;
+            });
+            if (attempted)
             {
-                return;
+                _lastDbVisualMode = mode;
+                _lastDbConnectionGeneration = generation;
+                _lastDbProbe = new WeakReference<BackendProbe>(probe);
             }
-            _lastDbVisualMode = mode;
-            L_Mechrevo.WpfP0.Services.WpfBackend.GpuDbSyncForVisualMode(mode, reason);
         }
-        catch
+        catch (Exception ex)
         {
+            Logger.WriteErrorIfChanged("db-sync", "[db] 同步失败：" + ex.Message);
+        }
+        finally
+        {
+            _gpuDbGate.Release();
         }
     }
 
     private async Task SwitchModeAsync(int mode, bool? silentTurbo = null)
     {
         int request = ++_modeRequestId;
+        InvalidateBackendRefresh();
         _pendingMode = mode;
         _pendingModeTick = Environment.TickCount64;
         _modeSwitchInFlight = true;
@@ -4184,6 +4515,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         bool turboSubModeSupported = L_Mechrevo.WpfP0.Services.WpfBackend.SilentTurboStateOf(_backendProbe?.Capabilities) == 1
             || (IsEcModeActive
                 && L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.Gen50);
+            turboSubModeSupported = turboSubModeSupported || L_Mechrevo.WpfP0.Services.WpfBackend.TurboSubModeSupported();
         string osdMode = mode switch
         {
             2 => WpfStrings.ModeSilent,
@@ -4249,11 +4581,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             else
             {
                 bool smuLocalCustomMode = mode == 3
-                    && (L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsSmuCustomApu);
+                    && (L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu
+                        || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsSmuCustomApu
+                        || HasNoFirmwareCustomSlot());
                 if (smuLocalCustomMode)
                 {
-                    // SMU 机型没有独立的 EC 自定义档：不写 mode/trigger/自定义门控，只按本地 SMU 参数生效。
-                    Logger.WriteError("[gcu-ec] 自定义档：SMU 机型 ⇒ 跳过 EC 门控/档位写入（仅本地 SMU 参数）");
+                    // 本机没有独立的 EC 自定义档：不写 mode/trigger/自定义门控，只按本地参数生效。
+                    Logger.WriteError("[gcu-ec] 自定义档：本机无固件自定义档 ⇒ 跳过 EC 门控/档位写入（只按本地参数生效）");
                     result = L_Mechrevo.WpfP0.Services.WpfBackend.ModeResultOk;
                 }
                 else if (EcLocalControl
@@ -4356,7 +4690,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 }
                 if (!nucDirect)
                 {
-                    SyncGpuDbForMode(mode, "WPF 切档");
+                    await SyncGpuDbForModeAsync(mode, "WPF 切档");
+                    if (request != _modeRequestId || _appClosing) return;
                 }
                 // 超频只在狂暴档生效：进狂暴按记忆开启；离开狂暴只关硬件、保留 gpu_oc 记忆。
                 // 自定义档（mode=3）的 OC 归档位参数自己管，这里不动。
@@ -4471,7 +4806,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 PollKeyboardBrightnessOsd();
                 PollTouchpadOsd();
                 PollFnLockOsd();
-                PollMicOsd();
             }
             bool nucPerf = _services?.Gpu.SupportsNucGpuMode == true;
             bool gcuPerf = hw != null
@@ -4561,16 +4895,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 ApplyKeyboardBrightnessHotkey(direct);
                 return;
             }
-            if (code == 183)
-            {
-                if (now - _lastMicHotkeyTick < 600)
-                {
-                    return;
-                }
-                _lastMicHotkeyTick = now;
-                ToggleMicHotkey();
-                return;
-            }
             if (code == 164)
             {
                 if (now - _lastAirplaneHotkeyTick < 800)
@@ -4652,7 +4976,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         if (white && EcKeyboardActive
-            && MechrevoLite.Hardware.EcKeyboardLight.TryGet(out bool ecKbdOn, out int ecKbdLevel))
+            && WpfBackend.EcKeyboardTryGet(out bool ecKbdOn, out int ecKbdLevel))
         {
             // 先看电源位（bit1），再看档位位：关灯时固件会把档位位留下来记忆（例如 0x23 = 关 + 记着"暗"），
             // 只按档位位递推就会把"已经关着"算成"亮"，OSD 显示 2/2 但灯是灭的。
@@ -4706,33 +5030,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void ToggleMicHotkey()
-    {
-        try
-        {
-            if (!MechrevoLite.Helpers.AudioEndpointMic.Available)
-            {
-                Logger.WriteError("[acpikey] 麦克风端点不可用，忽略 183");
-                return;
-            }
-            bool target = !MechrevoLite.Helpers.AudioEndpointMic.IsMuted;
-            if (MechrevoLite.Helpers.AudioEndpointMic.TrySetMute(target, out string note))
-            {
-                L_Mechrevo.WpfP0.Services.WpfBackend.TrySetQuickSwitch("micmute", target);
-                _lastMicOsd = target ? 1 : 0;
-                OsdService.Show(QuickGlyph("micmute"), QuickSwitchService.DisplayLabel("micmute"),
-            target ? WpfStrings.StateOff : WpfStrings.StateOn);
-                UpdateQuickTileStates();
-                _wideWindow?.RefreshFromOwner();
-                Logger.WriteError("[acpikey] 183 麦克风静音=" + target + " " + note);
-            }
-        }
-        catch (Exception ex)
-        {
-            Logger.WriteError("[acpikey] 麦克风切换失败：" + ex.Message);
-        }
-    }
-
     private void ToggleAirplaneHotkey()
     {
         try
@@ -4764,6 +5061,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             if (MechrevoLite.Helpers.NativeLockKey.TrySetNumLock(target, out string note))
             {
                 _lastNumpadHotkeyTick = Environment.TickCount64;
+                // 注入按键是异步生效的：立刻登记目标值，避免界面下一次刷新还读到旧的 NumLock 状态。
+                _backendProbe?.NoteQuickStateApplied("numpad", target);
                 OsdService.Show(QuickGlyph("numpad"), QuickSwitchService.DisplayLabel("numpad"),
                     target ? WpfStrings.StateOn : WpfStrings.StateOff);
                 Logger.WriteError("[acpikey] " + code + " NumLock=" + target + " " + note);
@@ -4797,7 +5096,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         try
         {
             await Task.Delay(120);
-            if (!MechrevoLite.Hardware.EcKeyboardLight.TryGet(out bool on, out int level))
+            if (!WpfBackend.EcKeyboardTryGet(out bool on, out int level))
             {
                 return;
             }
@@ -4899,7 +5198,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             bool fnOn = false;
             if (L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsNucUmiFamily)
             {
-                fnKnown = L_Mechrevo.WpfP0.Services.WpfBackend.NucReadFnLock(out fnOn);
+                fnKnown = L_Mechrevo.WpfP0.Services.WpfBackend.ReadTongfangFnLock(out fnOn);
             }
             else
             {
@@ -4929,43 +5228,37 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void PollMicOsd()
+    private void OnMicMutedChanged(bool muted)
     {
-        var hw = L_Mechrevo.WpfP0.Services.WpfBackend.HwOrProgram;
-        try
+        Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!MechrevoLite.Helpers.AudioEndpointMic.Available)
+            if (_appClosing || _backendProbe == null)
             {
                 return;
             }
-            bool muted = MechrevoLite.Helpers.AudioEndpointMic.IsMuted;
-            if (_lastMicOsd == -2)
-            {
-                _lastMicOsd = muted ? 1 : 0;
-                return;
-            }
-            if ((_lastMicOsd == 1) == muted)
-            {
-                return;
-            }
-            _lastMicOsd = muted ? 1 : 0;
-            L_Mechrevo.WpfP0.Services.WpfBackend.TrySetQuickSwitch("micmute", muted);
-            OsdService.Show(QuickGlyph("micmute"), QuickSwitchService.DisplayLabel("micmute"),
-            muted ? WpfStrings.StateOff : WpfStrings.StateOn);
+            OsdService.ShowQuickSwitch("micmute", !muted);
             UpdateQuickTileStates();
+            if (MoreGroupsPanel != null)
+            {
+                foreach (CheckBox box in EnumerateCheckBoxes(MoreGroupsPanel))
+                {
+                    if (box.Tag is "micmute")
+                    {
+                        box.IsChecked = !muted;
+                    }
+                }
+                UpdateMoreSwitchCount();
+            }
             _wideWindow?.RefreshFromOwner();
-            Logger.WriteError("[mic-osd] mic mute=" + muted + " => OSD");
-        }
-        catch
-        {
-        }
+        }));
     }
 
     private void PollKeyboardBrightnessOsd()
     {
-        var hw = L_Mechrevo.WpfP0.Services.WpfBackend.HwOrProgram;
-        int brightness = hw.KeyboardBrightness;
-        bool powerOn = hw.KeyboardPower;
+        if (!WpfBackend.TryGetKeyboardDisplayState(out int brightness, out bool powerOn))
+        {
+            return;
+        }
 
         // 电源开关本身已经有“开/关”OSD；开关导致亮度从 0 跳到上次档位时，
         // 不要再叠加一条“亮度 x/4”。开机恢复灯光同理，静默期只同步基线。
@@ -5046,16 +5339,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     /// <summary>NUC/UMI 外部性能键改变 EC 模式后，把 LM 的活动档同步回 EC 真值。</summary>
-    private void SyncNucExternalMode(BackendProbe probe)
+    private void SyncNucExternalMode(int? sampledMode)
     {
         try
         {
-            var hw = probe.Hw;
-            if (!IsNucLike() || _modeSwitchInFlight || _pendingMode >= 0)
-            {
-                return;
-            }
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.NucReadMode(out int ecMode))
+            if (sampledMode is not int ecMode || _modeSwitchInFlight || _pendingMode >= 0)
             {
                 return;
             }
@@ -5109,7 +5397,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     /// <summary>EC-only 兜底时，固件自己改了档位就把活动档同步过来，别让界面停在旧档。</summary>
-    private void SyncEcOnlyExternalMode(BackendProbe probe)
+    private void SyncEcOnlyExternalMode(int? sampledMode)
     {
         try
         {
@@ -5130,12 +5418,12 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             }
             // 声明 noVisualSync=1 的机型：EC 视觉档读不出真实档位（恒为 0），
             // 拿它做"外部改档"回读会把刚点的高亮又打回平衡 ⇒ 直接不做同步。
-            if (MechrevoLite.Hardware.DeclarationRuntime.Flag("modeSpy", "noVisualSync"))
+            if (!WpfBackend.SyncEcModeVisual)
             {
                 _lastEcOnlyVisual = -1;
                 return;
             }
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.GcuTryReadVisualMode(out int ecVisual))
+            if (sampledMode is not int ecVisual)
             {
                 return;
             }
@@ -5211,7 +5499,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return visualMode;
         }
         // 只在 EC 直连时兜底：GCU 在线时档位归 GCU 管，回读是什么就显示什么。
-        if (!MechrevoLite.Hardware.GcuEcMode.IsEcMode
+        if (!WpfBackend.EcModeActive
             || L_Mechrevo.WpfP0.Services.WpfBackend.MachineGcuConnected)
         {
             return visualMode;
@@ -5364,17 +5652,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
                 return;
             }
-            MechrevoLite.Hardware.MechrevoHw? hw = _backendProbe?.Hw ?? L_Mechrevo.WpfP0.Services.WpfBackend.HwOrProgram;
-            // 宝龙达 / 老接口 / 无界 / NUC-UMI 都不用 GCU，不问导入。
-            if (hw == null
-                || hw.ActiveBackend == MechrevoLite.Hardware.MechrevoBackendKind.Baolongda
-                || hw.ActiveBackend == MechrevoLite.Hardware.MechrevoBackendKind.LegacyMifs
-                || hw.SmuCustomApu
-                || hw.IsNucUmiFamily)
-            {
-                return;
-            }
-            if (MechrevoLite.Hardware.MechrevoHw.IsGcuServiceInstalled)
+            if (!WpfBackend.ShouldOfferGcuImport(_backendProbe))
             {
                 return;
             }
@@ -5396,7 +5674,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 return;
             }
             // 选择 EC：切到本地后端并记住选择（设置里可再切回 GCU）。
-            MechrevoLite.Hardware.GcuEcMode.AutoEnterEcModeWhenGcuMissing("用户选择改用 EC 直控");
+            WpfBackend.EnterEcModeWhenGcuMissing("用户选择改用 EC 直控");
             Logger.WriteLine("[gcu-svc] 询问结果：用户选择改用 EC 直控（gcu_ec_direct=1）");
         }
         catch (Exception ex)
@@ -5443,6 +5721,15 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
+        // 无界机型默认由固件处理 Fn 功能行；只有声明了独立性能键的具体型号才订阅 ACPI 性能键事件。
+        if (EcLocalControl && HasNoFirmwareCustomSlot()
+            && !L_Mechrevo.WpfP0.Services.WpfBackend.PerformanceKeyApNotifyDeclared)
+        {
+            Logger.WriteErrorIfChanged("perfkey-skip-no-perfkey",
+                "[perfkey] EC 模式且无独立性能键声明 ⇒ 不订阅 ACPI 事件（功能键归固件）");
+            return;
+        }
+
         var keyHw = _backendProbe.Hw;
         bool hasPerformanceKey = IsNucLike()
             || (keyHw.IsGcuConnected && !keyHw.UsesBaolongda && !keyHw.IsNucUmiFamily)
@@ -5451,10 +5738,9 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        _performanceKey = new PerformanceKeyService();
-        _performanceKey.Pressed += () => Dispatcher.BeginInvoke(new Action(OnPerformanceKeyPressed));
-        _performanceKey.AcpiCode += code => Dispatcher.BeginInvoke(new Action(() => OnAcpiBrightnessCode(code)));
-        _performanceKey.Start();
+        _performanceKey = WpfBackend.StartAcpiKeyMonitor(
+            () => Dispatcher.BeginInvoke(new Action(OnPerformanceKeyPressed)),
+            code => Dispatcher.BeginInvoke(new Action(() => OnAcpiBrightnessCode(code))));
         // 性能键的 OSD 走 OsdService，而 OsdService 受 lm_osd_enabled 总开关控制；
         // 这里把开关状态记一行，免得下次只看到“按键无 OSD”却不知道是总开关关着。
         Logger.WriteLine("[perfkey] OSD 总开关 lm_osd_enabled="
@@ -5493,7 +5779,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 if (already >= 0 && before >= 0 && already != before)
                 {
                     Logger.WriteError("[perfkey] 档位已被外部切好 " + before + " -> " + already + " ⇒ 只同步界面");
-                    SyncEcOnlyExternalMode(probe);
+                    SyncEcOnlyExternalMode(L_Mechrevo.WpfP0.Services.WpfBackend.GcuTryReadVisualMode(out int sampledEc) ? sampledEc : null);
                     OsdService.Show(string.Empty, WpfStrings.OsdPerformance, ModeOsdName(already));
                     RefreshFromBackend();
                     _wideWindow?.RefreshFromOwner();
@@ -5541,13 +5827,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     return;
                 }
                 int after = ResolveDisplayMode(probe);
-                bool ecChanged = L_Mechrevo.WpfP0.Services.WpfBackend.NucReadMode(out int ecAfter)
-                    && ecBeforeOk && ecAfter != ecBefore;
+                bool ecAfterOk = WpfBackend.NucReadMode(out int ecAfter);
+                bool ecChanged = ecAfterOk && ecBeforeOk && ecAfter != ecBefore;
                 // 固件只要真的切了档（不一定是预测的 next，也可能是自定义档），
                 // 就跟随实际档位出 OSD，不再主动覆盖固件结果。
                 if ((after >= 0 && after != before) || ecChanged)
                 {
-                    SyncNucExternalMode(probe);
+                    SyncNucExternalMode(ecAfterOk ? ecAfter : null);
                     int visual = after >= 0 ? after : (ecAfter == 1 ? 1 : (ecAfter == 2 ? 2 : 0));
                     OsdService.Show(string.Empty, WpfStrings.OsdPerformance, ModeOsdName(visual));
                     RefreshFromBackend();
@@ -5582,10 +5868,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     {
         try
         {
+            WpfBackend.MarkBoot("离线后端开始");
             L_Mechrevo.WpfP0.Services.WpfBackend.EcMarkActive();
+            WpfBackend.MarkBoot("EC 后端就绪");
             try
             {
-                // EC-only 不经过后端探测；这里只读记录一次路由声明，供诊断包解释当前机型。
+                WpfBackend.MarkBoot("路由声明");
+            // EC-only 不经过后端探测；这里只读记录一次路由声明，供诊断包解释当前机型。
                 Logger.WriteError("[gcu-ec] 路由声明（EC-only 只读）："
                     + L_Mechrevo.WpfP0.Services.WpfBackend.EcRouteDeclaration());
             }
@@ -5607,9 +5896,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             catch
             {
             }
-            bool ecChannelReady = L_Mechrevo.WpfP0.Services.WpfBackend.AcpiDriverAvailable;
+            // 宝龙达模具走厂商 EC 窗口，不需要 ACPIDriver：任一通道可用即算就绪。
+            bool vendorEcReady = L_Mechrevo.WpfP0.Services.WpfBackend.VendorEcAvailable;
+            bool ecChannelReady = L_Mechrevo.WpfP0.Services.WpfBackend.EcChannelAvailable;
             BackendLine.Text = ecChannelReady
-                ? WpfStrings.BackendNonGcuReady + " · " + WpfStrings.L("EC 本地模式（GCU 未连接）", "EC local mode (GCU unavailable)")
+                ? WpfStrings.BackendNonGcuReady + " · " + (vendorEcReady
+                    ? WpfStrings.L("EC 本地模式（厂商 EC 通道）", "EC local mode (vendor EC)")
+                    : WpfStrings.L("EC 本地模式（GCU 未连接）", "EC local mode (GCU unavailable)"))
                 : WpfStrings.BackendNonGcuNotReady + " · " + WpfStrings.L("EC 通道不可用（ACPIDriver 未安装）", "EC channel unavailable (ACPIDriver missing)");
             if (!ecChannelReady)
             {
@@ -5629,6 +5922,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             // 键盘灯分流必须在 ApplyCapabilities 之前确定，灯效列表/编辑入口按探测结果生成。
             EnsureEcKeyboardReady();
             ApplyCapabilities();
+            EnsurePerformanceKeyService();
             SyncEcKeyboardSwitch();
             SetBackendStatus(
                 ecChannelReady ? WpfStrings.BackendNonGcuReady : WpfStrings.BackendNonGcuNotReady,
@@ -5655,7 +5949,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             _backendTimer.Start();
             Logger.WriteError("[gcu-ec] GCU 不可用 ⇒ 启动 EC-only 首页"
                 + "（来源=" + L_Mechrevo.WpfP0.Services.WpfBackend.EcModeReason + "）");
-            try { Logger.WriteLine("[hotkey] EC-only 启动 ⇒ 按键上报=" + L_Mechrevo.WpfP0.Services.WpfBackend.GcuTryEnableHotkeyNotify()); } catch { }
+            try { Logger.WriteLine("[hotkey] EC-only 启动 ⇒ AP 位调用结果=" + L_Mechrevo.WpfP0.Services.WpfBackend.GcuTryEnableHotkeyNotify()); } catch { }
             L_Mechrevo.WpfP0.Services.KeyboardKeyProbe.Start();
             if (L_Mechrevo.WpfP0.Services.WpfBackend.GcuServiceProcessRunning())
             {
@@ -5851,10 +6145,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 {
                 }
             }
-            string gpuRecoveryDetail;
-            if (L_Mechrevo.WpfP0.Services.WpfBackend.IgpuRecoverForcedSilenceOnStartup(out gpuRecoveryDetail))
+            // 上次切换中途退出（保底未完成）时，这次开机先补一次保底拉回；放到后台跑，别卡启动。
+            string gpuRescueDetail = "";
+            bool gpuRescued = await Task.Run(() =>
+                L_Mechrevo.WpfP0.Services.WpfBackend.IgpuRetryPendingRescueOnStartup(out gpuRescueDetail));
+            if (gpuRescued)
             {
-                Logger.WriteError("[acpi-igpu] " + gpuRecoveryDetail);
+                Logger.WriteError("[acpi-igpu] 开机保底拉回：" + gpuRescueDetail);
             }
             await RestoreGpuOverclockOnStartupAsync().ConfigureAwait(true);
             L_Mechrevo.WpfP0.Services.WpfBackend.GcuLogCurrentState("启动");
@@ -6016,31 +6313,42 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     {
         try
         {
-            AutoRefreshSwitch.IsChecked = AppConfig.Is("screen_auto");
-            int min = ScreenControl.MIN_RATE > 0 ? ScreenControl.MIN_RATE : 60;
-            // 23.5.1 判据：直接查询当前活动显示设备（内屏或外接屏）。
-            int current = ScreenNative.GetRefreshRate(null);
-            IReadOnlyList<int> rates = ScreenNative.GetAvailableRefreshRates(null, allowCurrentDeviceFallback: true);
-            List<int> list = rates.Where(r => r >= min).Distinct().OrderBy(r => r).ToList();
-            if (list.Count == 0)
-            {
-                list.Add(min);
-                if (current > min) list.Add(current);
-                list = list.Distinct().OrderBy(r => r).ToList();
-            }
-            int max = list[^1];
-            _refreshHighHz = max;
-            string signature = string.Join(",", list);
-            if (!string.Equals(signature, _miniRefreshRateSignature, StringComparison.Ordinal))
-            {
-                _miniRefreshRateSignature = signature;
-                RebuildMiniRefreshButtons(list);
-            }
-            SelectMiniRefreshButton(current > 0 ? current : max);
+            var snapshot = ReadRefreshRateState();
+            RenderRefreshRateState(snapshot.Current, snapshot.Rates);
         }
         catch
         {
         }
+    }
+
+    private static (int Current, int[] Rates) ReadRefreshRateState()
+    {
+        int min = ScreenControl.MIN_RATE > 0 ? ScreenControl.MIN_RATE : 60;
+        // 23.5.1 判据：直接查询当前活动显示设备（内屏或外接屏）。
+        int current = ScreenNative.GetRefreshRate(null);
+        IReadOnlyList<int> rates = ScreenNative.GetAvailableRefreshRates(null, allowCurrentDeviceFallback: true);
+        List<int> list = rates.Where(r => r >= min).Distinct().OrderBy(r => r).ToList();
+        if (list.Count == 0)
+        {
+            list.Add(min);
+            if (current > min) list.Add(current);
+            list = list.Distinct().OrderBy(r => r).ToList();
+        }
+        return (current, list.ToArray());
+    }
+
+    private void RenderRefreshRateState(int current, int[] rates)
+    {
+        AutoRefreshSwitch.IsChecked = AppConfig.Is("screen_auto");
+        int max = rates[^1];
+        _refreshHighHz = max;
+        string signature = string.Join(",", rates);
+        if (!string.Equals(signature, _miniRefreshRateSignature, StringComparison.Ordinal))
+        {
+            _miniRefreshRateSignature = signature;
+            RebuildMiniRefreshButtons(rates);
+        }
+        SelectMiniRefreshButton(current > 0 ? current : max);
     }
 
     private void RebuildMiniRefreshButtons(IReadOnlyList<int> rates)
@@ -6256,7 +6564,12 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                         probe?.CurrentGpuMode ?? hardware.GpuMode,
                         L_Mechrevo.WpfP0.Services.WpfBackend.SupportsGpuHotSwap,
                         probe?.HasPendingGpuRestart == true,
-                        MechrevoLite.AppConfig.Get("acpi_igpu_auto", 0) != 0 ? 3 : L_Mechrevo.WpfP0.Services.WpfBackend.IgpuOnlySaveMode,
+                        // 本地静默通道按设备实际状态显示，不看保存的记忆。
+                        MechrevoLite.AppConfig.Get("acpi_igpu_auto", 0) != 0
+                            ? 3
+                            : (L_Mechrevo.WpfP0.Services.WpfBackend.IgpuLocalSilenceAvailable
+                                ? (L_Mechrevo.WpfP0.Services.WpfBackend.IgpuSilenceActive ? 0 : 1)
+                                : L_Mechrevo.WpfP0.Services.WpfBackend.IgpuOnlySaveMode),
                         L_Mechrevo.WpfP0.Services.WpfBackend.IgpuSwitchSupported);
                 }
             }
@@ -6274,6 +6587,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         });
     }
 
+    private static Task<IReadOnlyList<DgpuApplication>?> ReadActiveDgpuApplicationsAsync() =>
+        Task.Run<IReadOnlyList<DgpuApplication>?>(() =>
+            NvidiaGpuControl.TryGetActiveDgpuApplications(out var applications) ? applications : null);
+
     private async Task<bool> TryForceIgpuSavingAsync(string mode, bool occupancyAlreadyConfirmed)
     {
         var service = L_Mechrevo.WpfP0.Services.WpfBackend.Service;
@@ -6281,7 +6598,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return false;
         }
-        if (!NvidiaGpuControl.TryGetActiveDgpuApplications(out IReadOnlyList<DgpuApplication> applications))
+        var applications = await ReadActiveDgpuApplicationsAsync();
+        if (applications == null)
         {
             MessageBox.Show(WpfStrings.IgpuListReadFailed, WpfStrings.OriginalStyleWindow_Text_14,
                 MessageBoxButton.OK, MessageBoxImage.Exclamation);
@@ -6397,42 +6715,67 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         _igpuSavingBusy = true;
         VisualiseIgpuSaving();
-        bool forcedSilence = false;
         try
         {
-            if (on && MechrevoLite.Gpu.NVidia.NvidiaGpuControl.TryGetActiveDgpuApplications(out var applications))
+            var applications = on ? await ReadActiveDgpuApplicationsAsync() : null;
+            if (applications != null)
             {
                 var closable = MechrevoLite.Gpu.DgpuApplicationSafety.FilterClosable(
                     applications, Environment.ProcessId, System.Diagnostics.Process.GetCurrentProcess().SessionId);
                 if (closable.Count > 0)
                 {
                     string names = string.Join("\n", closable.Select(static app => app.ProcessName));
-                    if (MessageBox.Show("独显存在占用：\n\n" + names + "\n\n是否强制开启核显省电？",
-                            "L-Mechrevo", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                    IgpuSilenceChoiceWindow choiceWindow = new(names) { Owner = this };
+                    choiceWindow.ShowDialog();
+                    if (choiceWindow.Result == IgpuSilenceChoice.Cancel)
                     {
-                        StatusText.Text = "已取消：未强制开启核显省电";
+                        StatusText.Text = "已取消：未开启核显省电";
                         return;
                     }
-                    L_Mechrevo.WpfP0.Services.WpfBackend.IgpuKillClosableOccupants(out _);
-                    forcedSilence = true;
-                    await Task.Delay(500);
+                    if (choiceWindow.Result == IgpuSilenceChoice.KillOccupants)
+                    {
+                        L_Mechrevo.WpfP0.Services.WpfBackend.IgpuKillClosableOccupants(out _);
+                        await Task.Delay(500);
+                    }
                 }
             }
             string detail = "";
+            bool rolledBack = false;
             bool ok = await Task.Run(() =>
-                L_Mechrevo.WpfP0.Services.WpfBackend.IgpuTrySetOnly(on, stopDisplayContainer: true, out detail));
+                L_Mechrevo.WpfP0.Services.WpfBackend.IgpuTrySetOnly(on, stopDisplayContainer: true, out detail, out rolledBack));
             if (ok)
             {
                 L_Mechrevo.WpfP0.Services.WpfBackend.SetAcpiIgpuOnlyState(on);
                 MechrevoLite.AppConfig.Set("acpi_igpu_auto", autoMode ? 1 : 0);
                 MechrevoLite.AppConfig.Flush();
-                if (on && forcedSilence) L_Mechrevo.WpfP0.Services.WpfBackend.IgpuMarkForcedSilence();
-                if (!on) L_Mechrevo.WpfP0.Services.WpfBackend.IgpuClearForcedSilence();
                 StatusText.Text = autoMode ? "核显省电自动模式已启用" : (on ? "核显省电已开启" : "独显已恢复");
+            }
+            else if (on)
+            {
+                // 开启失败：硬件层已尽力回滚；回滚没确认就明确提示重启。
+                StatusText.Text = rolledBack
+                    ? "核显省电开启失败，已保底回滚独显：" + detail
+                    : "核显省电开启失败，独显可能未恢复，请重启电脑：" + detail;
             }
             else
             {
-                StatusText.Text = (on ? "核显省电开启失败：" : "独显恢复失败：") + detail;
+                // 关（恢复独显）失败：再补一次保底拉回，不把机器留在禁用状态。
+                string rescueDetail = "";
+                bool rescued = await Task.Run(() =>
+                {
+                    bool okRescue = L_Mechrevo.WpfP0.Services.WpfBackend.IgpuRescueDgpu(out string d);
+                    rescueDetail = d;
+                    return okRescue;
+                });
+                if (rescued)
+                {
+                    L_Mechrevo.WpfP0.Services.WpfBackend.SetAcpiIgpuOnlyState(false);
+                    MechrevoLite.AppConfig.Set("acpi_igpu_auto", 0);
+                    MechrevoLite.AppConfig.Flush();
+                }
+                StatusText.Text = rescued
+                    ? "独显已恢复（保底拉回）：" + rescueDetail
+                    : "独显恢复失败：" + detail + " · " + rescueDetail + " · 请重启电脑恢复";
             }
             VisualiseIgpuSaving();
         }
@@ -6457,11 +6800,12 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         if (hardware != null
-            && (service == null
+            && L_Mechrevo.WpfP0.Services.WpfBackend.IgpuLocalSilenceAvailable
+            && (!L_Mechrevo.WpfP0.Services.WpfBackend.SupportsGpuHotSwap
                 // EC 模式可在 GCU 未连接时走本地静音/GPU 切换。
+                || service == null
                 || (IsEcModeActive && !hardware.IsGcuConnected)
-                || L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration != MechrevoLite.Gpu.DgpuGenerationKind.Gen50)
-            && L_Mechrevo.WpfP0.Services.WpfBackend.IgpuLocalSilenceAvailable)
+                || L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration != MechrevoLite.Gpu.DgpuGenerationKind.Gen50))
         {
             await SwitchAcpiIgpuSavingAsync(mode);
             return;
@@ -6487,7 +6831,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         bool occupancyConfirmed = false;
         try
         {
-            if (NvidiaGpuControl.TryGetActiveDgpuApplications(out IReadOnlyList<DgpuApplication> applications))
+            var applications = await ReadActiveDgpuApplicationsAsync();
+            if (applications != null)
             {
                 IReadOnlyList<DgpuApplication> closable = DgpuApplicationSafety.FilterClosable(
                     applications, Environment.ProcessId, System.Diagnostics.Process.GetCurrentProcess().SessionId);
@@ -6775,7 +7120,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 && MechrevoLite.Battery.BatteryControl.ApplyChargeLimitFromUserGesture(percentForMode);
             if (steppedOk)
             {
-                MechrevoLite.Hardware.PlCustomService.ClearActive();
+                WpfBackend.ClearActiveCustomPower();
                 ApplyBatteryModeHighlight(mode);
                 StatusText.Text = mode switch
                 {
@@ -7013,12 +7358,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        bool on = tile.IsChecked == true;
-        if (key == "micmute")
+        bool ok = await DashboardCommands.SetQuickAsync(key, tile.IsChecked == true);
+        if (key == "micmute" && _backendProbe != null)
         {
-            on = !on;
+            tile.IsChecked = _backendProbe.QuickState(key);
         }
-        bool ok = await DashboardCommands.SetQuickAsync(key, on);
         string quickLabel = QuickSwitchService.DisplayLabel(key);
         StatusText.Text = ok ? WpfStrings.QuickSentPrefix + quickLabel : WpfStrings.QuickFailedPrefix + quickLabel;
     }
@@ -7088,7 +7432,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }));
     }
 
-    private void UpdateQuickTileStates()
+    private void UpdateQuickTileStates(IReadOnlyDictionary<string, bool>? sampled = null)
     {
         BackendProbe? probe = _backendProbe;
         if (probe == null || QuickTileGrid == null)
@@ -7099,15 +7443,15 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             if (child is ToggleButton tile && tile.Tag is string key)
             {
-                UpdateQuickTile(tile, key, probe);
+                if (sampled == null) UpdateQuickTile(tile, key, probe);
+                else if (sampled.TryGetValue(key, out bool on)) tile.IsChecked = on;
             }
         }
     }
 
     private static void UpdateQuickTile(ToggleButton tile, string key, BackendProbe probe)
     {
-        bool switchOn = probe.QuickState(key);
-        tile.IsChecked = key == "micmute" ? !switchOn : switchOn;
+        tile.IsChecked = probe.QuickState(key);
     }
 
     private void CustomTile_Click(object sender, RoutedEventArgs e)
@@ -7373,26 +7717,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         SaveQuickTileKeys(keys);
     }
 
-    private void BuildMoreSwitches()
+    private static (string Title, (string Key, string Label)[] Items)[] MoreSwitchGroups()
     {
-        if (MoreGroupsPanel == null || _backendProbe == null)
-        {
-            return;
-        }
-        // 迷你窗「更多开关」只在首次构建；GCU 能力若晚到（后端刚连上），
-        // 原来的 Children.Count>0 提前返回会让 GCU-OSD 永久缺失。
-        bool gcuOsdSupported = _services?.QuickSwitches.Supports("gcuosd") == true;
-        bool copilotSupported = _services?.QuickSwitches.Supports("copilot") == true;
-        if (MoreGroupsPanel.Children.Count > 0
-            && (!gcuOsdSupported || _moreSwitchesHasGcuOsd)
-            && (!copilotSupported || _moreSwitchesHasCopilot))
-        {
-            return;
-        }
-        if (MoreGroupsPanel.Children.Count > 0)
-        {
-            MoreGroupsPanel.Children.Clear();
-        }
         (string Title, (string Key, string Label)[] Items)[] groups =
         {
             (WpfStrings.QuickGroupInput, new (string, string)[]
@@ -7422,14 +7748,66 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 ("sleepdeep", QuickSwitchService.Label("sleepdeep", "ACPI深度睡眠")), ("sleephibernate", QuickSwitchService.Label("sleephibernate", "30分钟转休眠"))
             })
         };
-        foreach ((string title, (string Key, string Label)[] items) in groups)
+        return groups;
+    }
+
+    private sealed record QuickRefreshSnapshot(Dictionary<string, bool> States, HashSet<string> Supported,
+        bool GcuOsdSupported, bool CopilotSupported);
+
+    private static QuickRefreshSnapshot ReadQuickRefresh(BackendProbe probe, AppServices? services,
+        string[] tiles, string[] visibleMore, bool hasGcuOsd, bool hasCopilot)
+    {
+        using var phase = UiTrace.Phase("mini-quick");
+        bool Supports(string key) => services?.QuickSwitches.Supports(key) ?? probe.SupportsQuick(key);
+        bool gcuOsd = Supports("gcuosd");
+        bool copilot = Supports("copilot");
+        var supported = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (visibleMore.Length == 0 || (gcuOsd && !hasGcuOsd) || (copilot && !hasCopilot))
+        {
+            foreach (var (_, items) in MoreSwitchGroups())
+            {
+                foreach (var (key, _) in items)
+                {
+                    if (Supports(key)) supported.Add(key);
+                }
+            }
+        }
+        var states = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (string key in tiles.Concat(visibleMore).Concat(supported).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            states[key] = probe.QuickState(key);
+        }
+        return new QuickRefreshSnapshot(states, supported, gcuOsd, copilot);
+    }
+
+    private void BuildMoreSwitches(QuickRefreshSnapshot? sampled = null)
+    {
+        if (MoreGroupsPanel == null || _backendProbe == null)
+        {
+            return;
+        }
+        // 迷你窗「更多开关」只在首次构建；GCU 能力若晚到（后端刚连上），
+        // 原来的 Children.Count>0 提前返回会让 GCU-OSD 永久缺失。
+        bool gcuOsdSupported = sampled?.GcuOsdSupported ?? (_services?.QuickSwitches.Supports("gcuosd") == true);
+        bool copilotSupported = sampled?.CopilotSupported ?? (_services?.QuickSwitches.Supports("copilot") == true);
+        if (MoreGroupsPanel.Children.Count > 0
+            && (!gcuOsdSupported || _moreSwitchesHasGcuOsd)
+            && (!copilotSupported || _moreSwitchesHasCopilot))
+        {
+            return;
+        }
+        if (MoreGroupsPanel.Children.Count > 0)
+        {
+            MoreGroupsPanel.Children.Clear();
+        }
+        foreach ((string title, (string Key, string Label)[] items) in MoreSwitchGroups())
         {
             List<CheckBox> visible = new List<CheckBox>();
             foreach ((string key, string label) in items)
             {
-                bool supported = _services != null
-                    ? _services.QuickSwitches.Supports(key)
-                    : _backendProbe.SupportsQuick(key);
+                bool supported = sampled != null
+                    ? sampled.Supported.Contains(key)
+                    : (_services?.QuickSwitches.Supports(key) ?? _backendProbe.SupportsQuick(key));
                 if (!supported)
                 {
                     continue;
@@ -7448,7 +7826,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     Style = (Style)FindResource("RowSwitch"),
                     Tag = key,
                     ToolTip = QuickSwitchService.Tooltip(key),
-                    IsChecked = _backendProbe.QuickState(key),
+                    IsChecked = sampled == null ? _backendProbe.QuickState(key)
+                        : sampled.States.TryGetValue(key, out bool on) && on,
                     Margin = new Thickness(0, 1, 4, 1),
                     FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center
@@ -7617,61 +7996,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    /// <summary>
-    /// 把 LM 当前语言同步给 GCU 悬浮窗/OSD（Languages/Control SET）。
-    /// 仅 GCU 机型；宝龙达没有该通道。
-    /// </summary>
-    internal void SyncGcuLanguage(string? language)
-    {
-        try
-        {
-            var hw = _backendProbe?.Hw;
-            if (hw == null || !L_Mechrevo.WpfP0.Services.WpfBackend.MachineGcuConnected || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsBaolongda)
-            {
-                return;
-            }
-            string code = language ?? MechrevoLite.AppConfig.GetString("language") ?? "zh-CN";
-            string gcuLang = code.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh-cn" : "en-us";
-            SyncOemRegistryLanguage(gcuLang);
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    await hw.Publish("Languages/Control", new Dictionary<string, object>
-                    {
-                        ["Action"] = "SET",
-                        ["Lang"] = gcuLang
-                    }).ConfigureAwait(false);
-                    Logger.WriteLine("[gcu-lang] 已同步 GCU 悬浮窗语言：" + gcuLang);
-                }
-                catch (Exception ex)
-                {
-                    Logger.WriteLine("[gcu-lang] 同步失败：" + ex.GetType().Name + " " + ex.Message);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            Logger.WriteLine("[gcu-lang] 同步异常：" + ex.GetType().Name + " " + ex.Message);
-        }
-    }
-
-    private static void SyncOemRegistryLanguage(string gcuLang)
-    {
-        try
-        {
-            using Microsoft.Win32.RegistryKey key = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
-                @"SOFTWARE\OEM\GamingCenter2", writable: true);
-            key?.SetValue("Language", gcuLang);
-            using Microsoft.Win32.RegistryKey tp = Microsoft.Win32.Registry.LocalMachine.CreateSubKey(
-                @"SOFTWARE\OEM\GamingCenter2\TpDetect", writable: true);
-            tp?.SetValue("Language", gcuLang);
-        }
-        catch (Exception ex)
-        {
-            Logger.WriteLine("[gcu-lang] OEM 注册表语言写入失败：" + ex.Message);
-        }
-    }
+    internal void SyncGcuLanguage(string? language) => WpfBackend.SyncGcuLanguage(_backendProbe, language);
 
     internal bool WideTraySensorEnabled => MechrevoLite.AppConfig.Get("tray_sensor_tooltip", 0) == 1;
 
@@ -7782,107 +8107,208 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void UpdateTraySensorTooltip(BackendProbe probe)
-    {
-        if (!WideTraySensorEnabled || _trayIcon == null || probe.Hw == null)
-        {
-            _trayIcon?.SetTooltip("L-Mechrevo");
-            return;
-        }
-        try
-        {
-            var hw = probe.Hw;
-            L_Mechrevo.WpfP0.Services.PowerStatusSnapshot power = L_Mechrevo.WpfP0.Services.PowerStatusService.Read();
-            L_Mechrevo.WpfP0.Services.SensorSnapshot sensor = _services?.Sensors.Read() ?? L_Mechrevo.WpfP0.Services.SensorSnapshot.Empty;
-            int battery = power.Percent;
-            string cpuFan = L_Mechrevo.WpfP0.Services.WpfBackend.CpuFanRpm > 0
-                ? " " + L_Mechrevo.WpfP0.Services.WpfBackend.CpuFanRpm + "rpm"
-                : " " + hw.CpuFanDuty + "%";
-            string gpuFan = L_Mechrevo.WpfP0.Services.WpfBackend.GpuFanRpm > 0
-                ? " " + L_Mechrevo.WpfP0.Services.WpfBackend.GpuFanRpm + "rpm"
-                : " " + hw.GpuFanDuty + "%";
-            string cpuPower = sensor.CpuPowerWatts.HasValue ? " " + sensor.CpuPowerWatts.Value.ToString("0") + "W" : "";
-            string gpuPower = sensor.GpuPowerWatts.HasValue ? " " + sensor.GpuPowerWatts.Value.ToString("0") + "W" : "";
-            string text = "CPU" + L_Mechrevo.WpfP0.Services.WpfBackend.CpuTemp + "°" + cpuFan + cpuPower
-                + " | GPU" + L_Mechrevo.WpfP0.Services.WpfBackend.GpuTemp + "°" + gpuFan + gpuPower
-                + (battery > 0 ? " | " + battery + "%" : "");
-            _trayIcon.SetTooltip(text);
-        }
-        catch
-        {
-            _trayIcon.SetTooltip("L-Mechrevo");
-        }
-    }
+    private bool _backendRefreshInFlight;
+    private long _backendRefreshRevision;
+    private bool _backendRefreshRequested;
+
+    private void InvalidateBackendRefresh() => Interlocked.Increment(ref _backendRefreshRevision);
 
     private void RefreshFromBackend()
     {
-        BackendProbe? probe = _backendProbe;
-        if (probe == null || L_Mechrevo.WpfP0.Services.WindowInteractionState.Active)
+        InvalidateBackendRefresh();
+        if (_backendRefreshInFlight)
+        {
+            _backendRefreshRequested = true;
+            return;
+        }
+        _ = RefreshFromBackendAsync();
+    }
+
+    private async Task RefreshFromBackendAsync()
+    {
+        if (_backendRefreshInFlight || _appClosing || WindowInteractionState.Active
+            || _backendProbe is not { } probe)
         {
             return;
         }
-        // 0.293.5.1 限充效果判定：复用界面 2s 心跳，内部 10s 限频；只读/有界重确立。
-        try { MechrevoLite.Battery.ChargeLimitMonitor.Tick(DateTime.Now); } catch { }
-        using (UiTrace.Phase("mini-sync-ec")) { SyncEcOnlyExternalMode(probe); }
-        using (UiTrace.Phase("mini-nuc-switch")) { probe.SyncNucQuickSwitches(); }
-        using (UiTrace.Phase("mini-camera")) { probe.SyncCameraQuickState(); }
-        using (UiTrace.Phase("mini-brightness")) { try { RefreshBrightness(); } catch { } }
-        using (UiTrace.Phase("mini-miniled")) { try { RefreshMiniledSwitch(); RefreshOverdriveSwitch(); } catch { } }
-        SetTextIfChanged(BackendLine, probe.Snapshot());
-        using (UiTrace.Phase("mini-tooltip")) { UpdateTraySensorTooltip(probe); }
-        using (UiTrace.Phase("mini-hook-hw")) { HookHardwareState(); }
-        if (probe.Hw.IsNucUmiFamily)
-        {
-            L_Mechrevo.WpfP0.Services.WpfBackend.NucSyncQuickSwitches(probe.Hw);
-        }
-        else if (_backendRoute == BackendRoute.Ec)
-        {
-            using (UiTrace.Phase("mini-ec-switch")) { probe.SyncEcExperimentalQuickSwitches(); }
-        }
-        EnsurePerformanceKeyService();
+        var link = probe.ReadRefreshLink();
+        if (link.Identity == null) return;
+        _backendRefreshInFlight = true;
         try
         {
-            var liveHw = probe.Hw;
-            long connectionGeneration = liveHw?.ConnectionGeneration ?? 0;
-            bool live = probe.Connected && liveHw != null && liveHw.IsConnected;
-            if (live && (connectionGeneration != _lastLightingConnectionGeneration || _lastLightingConnectionGeneration == 0))
+            BackendRoute route = _backendRoute;
+            long connectionGeneration = link.Generation;
+            long revision = Volatile.Read(ref _backendRefreshRevision);
+            long quickRevision = probe.QuickStateRevision;
+            long modeTick = _pendingModeTick;
+            long lightingRevision = _lightingUiRevision;
+            string? activeMode = MechrevoLite.Mode.ModeSettings.ActiveModeId;
+            AppServices? services = _services;
+            bool sampleBrightness = BrightnessSlider != null && !BrightnessSlider.IsMouseCaptureWithin;
+            bool sampleExternalMode = !_modeSwitchInFlight && _pendingMode < 0;
+            bool sampleNucMode = sampleExternalMode && IsNucLike();
+            bool sampleEcMode = sampleExternalMode && IsEcModeActive && !link.GcuConnected
+                && WpfBackend.SyncEcModeVisual && !WpfBackend.GcuSelfWroteRecently(3000);
+            bool sampleEcDisplayMode = route == BackendRoute.Ec && WpfBackend.SyncEcModeVisual;
+            string[] tiles = QuickTileGrid.Children.OfType<ToggleButton>().Select(tile => tile.Tag).OfType<string>().ToArray();
+            string[] moreKeys = MoreGroupsPanel == null ? Array.Empty<string>()
+                : EnumerateCheckBoxes(MoreGroupsPanel).Select(box => box.Tag).OfType<string>().ToArray();
+            bool hasGcuOsd = _moreSwitchesHasGcuOsd;
+            bool hasCopilot = _moreSwitchesHasCopilot;
+            bool traySensors = WideTraySensorEnabled && _trayIcon != null;
+
+            var snapshot = await Task.Run(() => ReadBackendRefresh(probe, services, route,
+                sampleBrightness, sampleNucMode, sampleEcMode, sampleEcDisplayMode, activeMode,
+                tiles, moreKeys, hasGcuOsd, hasCopilot, traySensors));
+            if (_appClosing || WindowInteractionState.Active || !HasVisibleSensorConsumer()
+                || !ReferenceEquals(probe, _backendProbe) || link != probe.ReadRefreshLink()
+                || route != _backendRoute || revision != Volatile.Read(ref _backendRefreshRevision)
+                || quickRevision != probe.QuickStateRevision || modeTick != _pendingModeTick
+                || !string.Equals(activeMode, MechrevoLite.Mode.ModeSettings.ActiveModeId, StringComparison.Ordinal)
+                || snapshot == null)
+            {
+                return;
+            }
+            using (UiTrace.Phase("mini-tick"))
+            {
+                TimedUiAction("RenderBackendRefresh", () => RenderBackendRefresh(snapshot, lightingRevision));
+            }
+            if (probe.Connected && link.IsConnected
+                && (connectionGeneration != _lastLightingConnectionGeneration || _lastLightingProbe == null
+                    || !_lastLightingProbe.TryGetTarget(out var lastProbe) || !ReferenceEquals(lastProbe, probe)))
             {
                 _lastLightingConnectionGeneration = connectionGeneration;
+                _lastLightingProbe = new WeakReference<BackendProbe>(probe);
                 _ = RestoreLightingOnStartupAsync();
                 ScheduleLightingReassert();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Logger.WriteErrorIfChanged("mini-refresh", "[mini-refresh] 后端刷新失败：" + ex.GetType().Name + " " + ex.Message);
         }
+        finally
+        {
+            _backendRefreshInFlight = false;
+            if (_backendRefreshRequested)
+            {
+                _backendRefreshRequested = false;
+                if (!_appClosing && HasVisibleSensorConsumer()) _ = RefreshFromBackendAsync();
+            }
+        }
+    }
+
+    private sealed record BackendRefreshSnapshot(
+        string BackendText, string? TrayText, int? Brightness, bool MiniledSupported, bool OverdriveSupported,
+        bool ShowGpu, bool GpuModeSwitchable, bool SilentTurboSupported, string BatteryText, string BatteryHealth,
+        int? EcExternalMode, int? NucExternalMode, int RawMode, int? EcDisplayMode,
+        bool GpuOcSupported, int DisplayGpu, bool PendingGpuRestart, int ChargeLimit, int BatteryMode, int? FanTier,
+        (int Current, int[] Rates)? RefreshRates, QuickRefreshSnapshot Quick, BackendProbe.LightingSwitchSnapshot? Lighting);
+
+    private static BackendRefreshSnapshot? ReadBackendRefresh(BackendProbe probe, AppServices? services, BackendRoute route,
+        bool sampleBrightness, bool sampleNucMode, bool sampleEcMode, bool sampleEcDisplayMode, string? activeMode,
+        string[] tiles, string[] moreKeys, bool hasGcuOsd, bool hasCopilot, bool traySensors)
+    {
+        using var phase = UiTrace.Phase("mini-sample");
+        if (probe.ReadRefreshLink().Identity == null) return null;
+        // 限充效果判定复用心跳，内部限频。
+        try { MechrevoLite.Battery.ChargeLimitMonitor.Tick(DateTime.Now); } catch { }
+        if (WpfBackend.IsNucUmiBackend(probe))
+        {
+            using (UiTrace.Phase("mini-tongfang-switch")) { probe.SyncTongfangEcQuickSwitches(); }
+        }
+        else if (route == BackendRoute.Ec)
+        {
+            using (UiTrace.Phase("mini-ec-switch")) { probe.SyncEcExperimentalQuickSwitches(); }
+        }
+        using (UiTrace.Phase("mini-camera")) { probe.SyncCameraQuickState(); }
+        int? brightness = null;
+        if (sampleBrightness)
+        {
+            using var brightnessPhase = UiTrace.Phase("mini-brightness");
+            try { if (ScreenBrightness.TryGet(out int value)) brightness = value; } catch { }
+        }
+        int? ecExternalMode = sampleEcMode && WpfBackend.GcuTryReadVisualMode(out int ecVisual) ? ecVisual : null;
+        int? nucExternalMode = sampleNucMode && WpfBackend.NucReadMode(out int nucMode) ? nucMode : null;
+        int rawMode = ResolveDisplayModeRaw(probe);
+        int? ecDisplayMode = sampleEcDisplayMode
+            && !(activeMode?.StartsWith("custom", StringComparison.OrdinalIgnoreCase) == true && LocalOnlyCustomMachine)
+            && WpfBackend.GcuTryReadVisualMode(out int ecDisplay) ? ecDisplay : null;
+        int currentGpu = probe.CurrentGpuMode;
+        int pendingGpu = probe.PendingGpuTarget;
+        bool pendingGpuRestart = probe.HasPendingGpuRestart && pendingGpu >= 0;
+        bool integratedOnly = WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu && !probe.DgpuEverPresent;
+        var power = PowerStatusService.Read();
+        string health = probe.ReadBatteryHealthText();
+        string abnormal = probe.BatteryAbnormal ? " · " + WpfStrings.BatteryAbnormal : "";
+        int batteryPercent = WindowsBattery.ReadPercent();
+        if (batteryPercent < 0)
+        {
+            batteryPercent = L_Mechrevo.WpfP0.Services.WpfBackend.BatteryPercent;
+        }
+        if (batteryPercent < 0)
+        {
+            batteryPercent = 0;
+        }
+        string powerState = "";
         try
         {
-            // 本地采样由后台泵负责，界面心跳只读缓存，避免原生调用卡 UI。
-            using (UiTrace.Phase("mini-power")) { L_Mechrevo.WpfP0.Services.PowerStatusService.Read(); }
+            System.Windows.Forms.PowerStatus windowsPower = System.Windows.Forms.SystemInformation.PowerStatus;
+            bool charging = windowsPower.BatteryChargeStatus.HasFlag(System.Windows.Forms.BatteryChargeStatus.Charging);
+            string source = FormatPowerSource(windowsPower.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online);
+            decimal? chargeWatts = power.BatteryRateWatts;
+            // 充电段只有一段：认得到功率就是「充电中 30.4W」，认不到（宝龙达等没有这条通道）就是「充电中」。
+            string chargeWattText = !L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsBaolongda
+                && chargeWatts is decimal watts
+                && watts > 0
+                ? " " + watts.ToString("0.#") + "W"
+                : "";
+            string state = charging
+                ? (WpfStrings.BatteryCharging + chargeWattText)
+                : (windowsPower.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online
+                    ? (batteryPercent >= 95 ? WpfStrings.BatteryFull : WpfStrings.BatteryNotCharging)
+                    : (WpfStrings.BatteryDischarging + chargeWattText));
+            powerState = " · " + source + " · " + state;
         }
         catch
         {
         }
-        if (probe.Hw is not { } hw)
-        {
-            return;
-        }
-        // 星耀风扇转速已由后端的 2.5 秒常驻采样泵统一回填，界面心跳不再直读硬件。
-        bool noDgpu = L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu;
-        // 核显机型（无界/星耀这类 APU 本）也要显示显卡行：温度/占用/风扇都来自核显，
-        bool igpuSensorPresent = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsSmuCustomApu;
-        // 核显模式下独显会从总线上消失（此时也是 NoDgpu），但机型仍有独显 ⇒ 不能当核显本处理。
-        GpuStat.Visibility = (noDgpu && !hw.DgpuEverPresent && !igpuSensorPresent) ? Visibility.Collapsed : Visibility.Visible;
+        string batteryText = WpfStrings.OriginalStyleWindow_xaml_Text_46 + batteryPercent + "%" + powerState
+            + (string.IsNullOrWhiteSpace(health) ? "" : " · " + health) + abnormal;
+        QuickRefreshSnapshot quick = ReadQuickRefresh(probe, services, tiles, moreKeys, hasGcuOsd, hasCopilot);
+        (int Current, int[] Rates)? refreshRates = null;
+        try { refreshRates = ReadRefreshRateState(); } catch { }
+        return new BackendRefreshSnapshot(probe.Snapshot(), traySensors ? probe.ReadTraySensorTooltip(services, power) : null,
+            brightness, ReadMiniledSupport(probe, services), ReadOverdriveSupport(probe, services),
+            !integratedOnly || WpfBackend.GpuTelemetryCapability,
+            !integratedOnly && (WpfBackend.SupportsGpuHotSwap || probe.CanOfferGpuModeSwitch), ShouldShowSilentTurbo(probe.Capabilities), batteryText, health,
+            ecExternalMode, nucExternalMode, rawMode, ecDisplayMode, probe.GpuOcSupported,
+            pendingGpuRestart ? pendingGpu : currentGpu, pendingGpuRestart,
+            MechrevoLite.Battery.BatteryControl.ResolveDisplayLimitPercent(), probe.BatteryMode,
+            probe.FanTierSupported && (ecDisplayMode ?? rawMode) is 0 or 2 or 3 or 4 ? probe.ReadFanTierExact() : null,
+            refreshRates, quick,
+            probe.ReadLightingSwitches(services, allowOfflineEcLogo: route == BackendRoute.Ec));
+    }
+
+    private void RenderBackendRefresh(BackendRefreshSnapshot snapshot, long lightingRevision)
+    {
+        SyncEcOnlyExternalMode(snapshot.EcExternalMode);
+        if (snapshot.Brightness is int brightness) RenderBrightness(brightness);
+        RefreshMiniledSwitch(snapshot.MiniledSupported, snapshot.OverdriveSupported);
+        SetTextIfChanged(BackendLine, snapshot.BackendText);
+        _trayIcon?.SetTooltip(WideTraySensorEnabled ? snapshot.TrayText ?? "L-Mechrevo" : "L-Mechrevo");
+        HookHardwareState();
+        EnsurePerformanceKeyService();
+        GpuStat.Visibility = snapshot.ShowGpu ? Visibility.Visible : Visibility.Collapsed;
         // 状态行的文本必须每次心跳都刷（之前这两行被改漏了，界面就一直停在默认的 "CPU —"/"GPU —"）。
-            RefreshMiniSensorLines();
+        RefreshMiniSensorLines();
         using (UiTrace.Phase("mini-igpu"))
         {
             // 显卡模式/核显省电状态的读取走 ACPI/WMI，单次 0.2~0.3 秒：
             // ① 核显机型（没有显卡模式可切）根本不读 —— 那行本来就不会显示，读了纯属白花时间；
             // ② 能切的机器也不必频繁读：模式只会因为用户/其它程序切档而变化，按 30 秒兜底轮询，
             //    真正的切换动作发生在 LM 自己手里，那些路径会直接调 VisualiseIgpuSaving() 立即刷新。
-            bool igpuOnlyMachine = L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu && !hw.DgpuEverPresent;
-            bool gpuModeSwitchable = !igpuOnlyMachine && (L_Mechrevo.WpfP0.Services.WpfBackend.SupportsGpuHotSwap || hw.CanOfferGpuModeSwitch);
+            bool gpuModeSwitchable = snapshot.GpuModeSwitchable;
             if ((gpuModeSwitchable || UiQaShowAll.Enabled)
                 && Environment.TickCount64 - _lastIgpuVisualMs >= 30000)
             {
@@ -7906,75 +8332,25 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 FillKeyboardEffects();
             }
         }
-        string health = SettingsText.BatteryHealthText(hw);
-        string abnormal = hw.BatteryAbnormal ? " · " + WpfStrings.BatteryAbnormal : "";
-        int batteryPercent = WindowsBattery.ReadPercent();
-        if (batteryPercent < 0)
-        {
-            batteryPercent = L_Mechrevo.WpfP0.Services.WpfBackend.BatteryPercent;
-        }
-        if (batteryPercent < 0)
-        {
-            batteryPercent = 0;
-        }
-        string powerState = "";
-        try
-        {
-            System.Windows.Forms.PowerStatus power = System.Windows.Forms.SystemInformation.PowerStatus;
-            bool charging = power.BatteryChargeStatus.HasFlag(System.Windows.Forms.BatteryChargeStatus.Charging);
-            string source = FormatPowerSource(power.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online);
-            decimal? chargeWatts = L_Mechrevo.WpfP0.Services.PowerStatusService.Read().BatteryRateWatts;
-            // 充电段只有一段：认得到功率就是「充电中 30.4W」，认不到（宝龙达等没有这条通道）就是「充电中」。
-            string chargeWattText = !L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsBaolongda
-                && chargeWatts is decimal watts
-                && watts > 0
-                ? " " + watts.ToString("0.#") + "W"
-                : "";
-            string state = charging
-                ? (WpfStrings.BatteryCharging + chargeWattText)
-                : (power.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online
-                    ? (batteryPercent >= 95 ? WpfStrings.BatteryFull : WpfStrings.BatteryNotCharging)
-                    : (WpfStrings.BatteryDischarging + chargeWattText));
-            powerState = " · " + source + " · " + state;
-        }
-        catch
-        {
-        }
-        BatteryInfo.Text = WpfStrings.OriginalStyleWindow_xaml_Text_46 + batteryPercent + "%" + powerState + (string.IsNullOrWhiteSpace(health) ? "" : " · " + health) + abnormal;
-        BatteryInfo.ToolTip = health;
-        SyncNucExternalMode(probe);
-        int mode = ResolveDisplayMode(probe);
-        // ⚠️ 声明 noVisualSync=1 的机型：EC 视觉档回读恒为 0，拿它当当前档会把高亮每轮改成平衡
-        //   （点狂暴完全不高亮的根因）⇒ 这类机型只用服务层记录的活动档。
-        bool ecVisualTrusted = !MechrevoLite.Hardware.DeclarationRuntime.Flag("modeSpy", "noVisualSync");
-        if (_backendRoute == BackendRoute.Ec
-            && ecVisualTrusted
-            && L_Mechrevo.WpfP0.Services.WpfBackend.GcuTryReadVisualMode(out int ecCurrentMode))
-        {
-            mode = ecCurrentMode;
-        }
-        bool ecExperimentRoute = _backendRoute == BackendRoute.Ec;
-        // 显卡超频开关只在狂暴档显示，且必须真有独显：
-        // 以前这里用 ecExperimentRoute 兜底，会把无独显机型也放出来，改为只看后端的显卡事实。
-        GpuOverclockSwitch.Visibility = (mode == 1 && probe.GpuOcSupported)
-    ? Visibility.Visible : Visibility.Collapsed;
-        GpuOverclockSwitch.IsChecked = L_Mechrevo.WpfP0.Services.WpfBackend.GpuOverclockEnabled || L_Mechrevo.WpfP0.Services.WpfBackend.GpuOverclockIntentOn;
-        int currentGpu = probe.CurrentGpuMode;
-        int pendingGpu = probe.PendingGpuTarget;
-        bool pending = probe.HasPendingGpuRestart && pendingGpu >= 0;
-        int displayGpu = pending ? pendingGpu : currentGpu;
+        SetTextIfChanged(BatteryInfo, snapshot.BatteryText);
+        BatteryInfo.ToolTip = snapshot.BatteryHealth;
+        SyncNucExternalMode(snapshot.NucExternalMode);
+        int mode = snapshot.EcDisplayMode ?? MaskStaleCustomLatch(snapshot.RawMode);
+        bool ecVisualTrusted = WpfBackend.SyncEcModeVisual;
+        GpuOverclockSwitch.Visibility = mode == 1 && snapshot.GpuOcSupported ? Visibility.Visible : Visibility.Collapsed;
+        GpuOverclockSwitch.IsChecked = WpfBackend.GpuOverclockEnabled || WpfBackend.GpuOverclockIntentOn;
         if (!_gpuPromptOpen)
         {
-            UpdateGpuButtons(displayGpu, pending);
+            UpdateGpuButtons(snapshot.DisplayGpu, snapshot.PendingGpuRestart);
         }
-        bool skipModeUi = _modeSwitchInFlight;
+        bool skipModeUi = _modeSwitchInFlight || _customUiOpening;
         if (_backendRoute == BackendRoute.Ec && ecVisualTrusted && mode != 3)
         {
             // EC 已回到内置档时，清掉残留的自定义待切换态，避免界面钉在自定义 15 秒。
             // ⛔ 回读不可信的机型不清：否则刚点的档位会被当轮刷新覆盖掉高亮。
             _pendingMode = -1;
         }
-        bool silentTurboSupported = WideSilentTurboVisible;
+        bool silentTurboSupported = snapshot.SilentTurboSupported;
         // 50 系双狂暴的按钮高亮以本机最后一次成功下发的子模式为准；
         // GCU 的 SilentPerformanceModeSwitch 回读存在滞后，直接读会让静音按钮跳回高能。
         bool silentTurboActive = mode == 1 && silentTurboSupported && ReadRememberedTurboSubMode();
@@ -8010,10 +8386,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             CustomModeButton.IsChecked = mode is 3 or 4;
             RefreshModeHighlights();
             // 档位按钮状态刚更新完，这里立刻重算风扇速度行的显隐，避免等下一轮刷新。
-            RefreshFanSpeedRow();
+            RefreshFanSpeedRow(snapshot.FanTier);
         }
-        SyncLightSwitchesFromHardware();
-        SyncRefreshRateState();
+        if (lightingRevision == _lightingUiRevision) RenderLightingSwitches(snapshot.Lighting);
+        if (snapshot.RefreshRates is { } refreshRates) RenderRefreshRateState(refreshRates.Current, refreshRates.Rates);
         RefreshPerfConfigVisibility(mode);
         RefreshPerfConfigSelections();
         // 能力位是异步到达的；每次刷新都重新确认 NUC 第三档可见，避免只显示静音/平衡。
@@ -8033,17 +8409,17 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         // 能力位晚到/首次构建时 backend 未就绪会让 MoreGroupsPanel 为空；
         // 这里每次刷新补建一次（已构建时 BuildMoreSwitches 会立即返回）。
         ApplyModeSegmentDensity();
-        BuildMoreSwitches();
+        BuildMoreSwitches(snapshot.Quick);
         UpdateContentWidth();
-        SyncGpuDbForMode(mode, "WPF 后端模式同步");
         if (!skipModeUi)
         {
+            _ = SyncGpuDbForModeAsync(mode, "WPF 后端模式同步", periodic: true);
             SyncCustomWindowMode(mode);
         }
         ToggleButton[] batteryButtons = { BatteryLongButton, BatteryBalancedButton, BatteryWorkButton };
         // 开机恢复时 UI 可能还停在 XAML 默认的「长效 100%」；以实际限充值为准。
         // 无极限充开启时仍允许滑块即时反馈，但后台刷新会把显示拉回实际 EC/config 值。
-        int resolvedLimit = MechrevoLite.Battery.BatteryControl.ResolveDisplayLimitPercent();
+        int resolvedLimit = snapshot.ChargeLimit;
         if (ChargeSliderToggle.IsChecked == true && resolvedLimit > 0)
         {
             if (!BatteryLimitSlider.IsMouseCaptureWithin
@@ -8064,8 +8440,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             }
         }
         int batteryMode = (ChargeSliderToggle.IsChecked == true || ChargeLimitUsesSteppedLevels)
-            ? ModeForPercent(resolvedLimit > 0 ? resolvedLimit : (int)Math.Round(BatteryLimitSlider.Value))
-            : probe.BatteryMode;
+            ? ModeForPercentExact(resolvedLimit > 0 ? resolvedLimit : (int)Math.Round(BatteryLimitSlider.Value))
+            : snapshot.BatteryMode;
         // 无 GCU 的本地 EC 档位：固件可能在刷新间隙把 0x7A6 清掉，后台刷新
         // 不能再用瞬时回读覆盖用户刚选中的档位，否则按钮会来回弹。
         if (ChargeSliderToggle.IsChecked != true
@@ -8083,6 +8459,12 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             batteryMode = _batteryModeLockedMode;
             LogBatteryHighlight(batteryMode, "刷新·锁定");
         }
+        // 宝龙达三档由面板上下限反推：改过阈值就不再算任何一档。
+        if (ChargeLimitUsesWmiMailbox)
+        {
+            batteryMode = BaolongdaPresetMode();
+            LogBatteryHighlight(batteryMode, "宝龙达·预设比对");
+        }
         for (int i = 0; i < batteryButtons.Length; i++)
         {
             batteryButtons[i].IsChecked = i == batteryMode;
@@ -8093,14 +8475,14 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             string modeName = batteryMode switch { 0 => "长效模式", 1 => "平衡模式", 2 => "工作站模式", _ => "未知" };
             SetTextIfChanged(ChargeLimitStatus, "电池档位：" + modeName);
         }
-        UpdateQuickTileStates();
+        UpdateQuickTileStates(snapshot.Quick.States);
         if (MoreGroupsPanel != null)
         {
             foreach (CheckBox box in EnumerateCheckBoxes(MoreGroupsPanel))
             {
-                if (box.Tag is string key)
+                if (box.Tag is string key && snapshot.Quick.States.TryGetValue(key, out bool on))
                 {
-                    box.IsChecked = probe.QuickState(key);
+                    box.IsChecked = on;
                 }
             }
             UpdateMoreSwitchCount();
@@ -8114,6 +8496,24 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     /// </summary>
     /// <summary>小窗那两行传感器读数：独立节奏刷新，只读缓存快照，不跟整页心跳跑。</summary>
     /// <summary>小窗读数的节拍：快照没变就不写控件，另有 3 s 兜底。</summary>
+    /// <summary>UI 线程上执行的定时任务计时：超过 300ms 记一条，便于定位卡顿来源。</summary>
+    private static void TimedUiAction(string tag, Action action)
+    {
+        long start = Environment.TickCount64;
+        try
+        {
+            action();
+        }
+        finally
+        {
+            long cost = Environment.TickCount64 - start;
+            if (cost >= 300)
+            {
+                Logger.WriteError("[slow-ui] " + tag + " 占用 UI 线程 " + cost + "ms");
+            }
+        }
+    }
+
     private void PumpMiniSensorLines()
     {
         if (_services == null && _backendProbe == null)
@@ -8410,7 +8810,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             // 只有 GCU 控制模式才允许从状态按钮导入 GCU 包；
             // EC 模式下已是本地后端，再导入 GCU 会重新拉起服务、破坏当前路由。
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.EcModeActive && GcuPackageImport.ShouldOffer())
+            if (WpfBackend.IsTongfangFamily && !WpfBackend.EcModeActive && GcuPackageImport.ShouldOffer())
             {
                 using GcuOwnerWindow owner = new(this);
                 // 用户点的就是导入入口，不再重复问「是否导入」。
@@ -8446,13 +8846,23 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private async void StartSilentUpdateCheckIfAllowed()
+    private void OnUpdateAvailabilityChanged(bool available)
     {
-        if (IsStartupLaunch())
+        if (!Dispatcher.CheckAccess())
         {
-            Logger.WriteLine("[startup] startup 参数：跳过静默更新检查");
+            Dispatcher.BeginInvoke(new Action(() => SetUpdateBadge(available)));
             return;
         }
+        SetUpdateBadge(available);
+    }
+
+    private void SetUpdateBadge(bool available)
+    {
+        if (DockUpdateDot != null) DockUpdateDot.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void StartSilentUpdateCheckIfAllowed()
+    {
         if (_updateCheckStarted
             || !MechrevoLite.Update.UpdateChecker.AutoCheckEnabled
             || L_Mechrevo.WpfP0.Services.UpdatePolicy.TemporarilyHidden)
@@ -8463,7 +8873,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(8));
-            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckGitHubAsync();
+            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckSourcesAsync();
             if (info?.UpdateAvailable == true)
             {
                 Dispatcher.BeginInvoke(() => ToastService.Show(WpfStrings.UpdateAvailablePrefix + (info.LatestVersion ?? "") + WpfStrings.UpdateAvailableSuffix));
@@ -8598,7 +9008,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         _connectAttempting = true;
         // 用户明确选择 EC 时才跳过 GCU 连接，直接启动 EC-only。
-        if (IsEcModeActive
+        if (!WpfBackend.UiAuditMode && WpfBackend.IsTongfangFamily && IsEcModeActive
             && L_Mechrevo.WpfP0.Services.WpfBackend.GcuDirectMode
             && TryStartExperimentalOfflineBackend("直接 EC 模式"))
         {
@@ -8630,8 +9040,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             }
             return;
         }
-        SetBackendStatus(WpfStrings.BackendGcuConnecting, "#F59E0B", WpfStrings.BackendGcuConnectingTip);
-        BackendLine.Text = WpfStrings.OriginalStyleWindow_xaml_Text_50;
+        bool tongfangGcuCandidate = WpfBackend.IsTongfangFamily;
+        SetBackendStatus(tongfangGcuCandidate ? WpfStrings.BackendGcuConnecting : WpfStrings.BackendNonGcuNotReady, "#F59E0B",
+            tongfangGcuCandidate ? WpfStrings.BackendGcuConnectingTip : WpfStrings.L("正在连接机型对应后端", "Connecting to the backend selected for this machine"));
+        BackendLine.Text = tongfangGcuCandidate ? WpfStrings.OriginalStyleWindow_xaml_Text_50 : "";
         try
         {
             bool connected = await _backendHost.ConnectAsync(TimeSpan.FromSeconds(15)).ConfigureAwait(true);
@@ -8641,6 +9053,16 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 string reason = _backendHost.TimedOut
                     ? WpfStrings.UpdateTimeoutStatus
                     : _backendHost.LastError;
+                if (!tongfangGcuCandidate || !WpfBackend.DeclaredBackendIsGcu)
+                {
+                    _backendProbe = null;
+                    SetBackendStatus(WpfStrings.BackendNonGcuNotReady, "#F59E0B", WpfStrings.L("已按机型跳过 GCU；当前声明后端尚未连接", "GCU skipped for this machine; declared backend is not connected"));
+                    BackendLine.Text = reason;
+                    _gcuConnectFailures = 0;
+                    if (WpfBackend.HasDeclaredBackend) _backendRetryTimer.Start();
+                    else _backendRetryTimer.Stop();
+                    return;
+                }
                 // ⛔ 连不上不走预热豁免：预热窗口只覆盖「GCU 能连上、但功能位/档位表还没报齐」的情况。
                 SetBackendStatus(WpfStrings.BackendGcuDisconnected, "#EF4444", WpfStrings.BackendGcuDisconnectedTip);
                 BackendLine.Text = reason;
@@ -8658,7 +9080,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                         System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question);
                     if (answer == System.Windows.Forms.DialogResult.Yes)
                     {
-                        MechrevoLite.Hardware.GcuEcMode.AutoEnterEcModeWhenGcuMissing("用户在连接失败提示里选择改用 EC 直控");
+                        WpfBackend.EnterEcModeWhenGcuMissing("用户在连接失败提示里选择改用 EC 直控");
                         Logger.WriteLine("[gcu-svc] 连接失败提示：用户选择改用 EC 直控（gcu_ec_direct=1）");
                         if (TryStartExperimentalOfflineBackend(reason))
                         {
@@ -8667,7 +9089,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     }
                     else
                     {
-                        MechrevoLite.Hardware.GcuEcMode.SuppressConnectRetryForRun("用户选择保持 GCU 模式");
+                        WpfBackend.SuppressGcuConnectRetry("用户选择保持 GCU 模式");
                         _backendRetryTimer.Stop();
                         Logger.WriteLine("[gcu-svc] 连接失败提示：保持 GCU 模式，本次运行不再重试连接");
                         return;
@@ -8684,7 +9106,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 return;
             }
             _backendProbe = probe;
-            _backendRoute = BackendRoute.Gcu;
+            _backendRoute = probe.IsGcuConnected ? BackendRoute.Gcu : BackendRoute.Local;
             _gcuConnectFailures = 0;
             UpdateBackendStatus();
             SetTextIfChanged(BackendLine, probe.Snapshot());
@@ -8701,15 +9123,15 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
             }
             _backendRetryTimer.Stop();
-            SyncGpuDbForMode(probe.CurrentMode, "WPF 启动同步");
+            // 首次后台快照会按已确认档位同步 DB。
             await probe.RefreshGpuModeAsync();
             ApplyCapabilities();
+            EnsurePerformanceKeyService();
             BackendReady?.Invoke();
             SyncGcuLanguage(MechrevoLite.AppConfig.GetString("language"));
             StartGpuBootChecksOnce();
             ScheduleCapabilityWarmup();
             ShowFirstRunGuidesIfNeeded();
-            StartSilentUpdateCheckIfAllowed();
             _backendTimer.Start();
         }
         finally
@@ -8727,8 +9149,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (_backendRoute == BackendRoute.Ec)
         {
-            // EC 通道全靠 ACPIDriver；驱动没装/没加载时不能说「已就绪」，否则界面绿着、功能全在失败。
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.AcpiDriverAvailable)
+            // EC 通道：ACPIDriver 与厂商 EC 窗口任一可用即算就绪（宝龙达模具不依赖 ACPIDriver）。
+            if (!L_Mechrevo.WpfP0.Services.WpfBackend.EcChannelAvailable)
             {
                 SetBackendStatus(WpfStrings.BackendNonGcuNotReady, "#F59E0B",
                     WpfStrings.L("EC 通道不可用：ACPIDriver（UWACPIDriver）未安装或未加载；安装目录里已带驱动，程序会尝试自动安装，装好后此指示会自动变绿",
@@ -8736,7 +9158,9 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 return;
             }
             SetBackendStatus(WpfStrings.BackendNonGcuReady, "#4ADE80",
-                WpfStrings.L("EC 本地模式已就绪（无需 GCU）", "EC local mode ready (GCU not required)"));
+                L_Mechrevo.WpfP0.Services.WpfBackend.VendorEcAvailable
+                    ? WpfStrings.L("EC 本地模式已就绪（厂商 EC 通道）", "EC local mode ready (vendor EC)")
+                    : WpfStrings.L("EC 本地模式已就绪（无需 GCU）", "EC local mode ready (GCU not required)"));
             return;
         }
         // NUC/UMI 的多数功能走本地 ACPI/EC，不依赖 GCU；GCU 未连接也按“已就绪”显示。
@@ -8752,6 +9176,20 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             SetBackendStatus(WpfStrings.BackendNonGcuReady, "#4ADE80",
                 WpfStrings.L("星耀 WMAA 本地模式已就绪（无需 GCU）", "Xingyao WMAA local mode ready (GCU not required)"));
+            return;
+        }
+        // 宝龙达（含 T14 模具）走 WMI 信箱：连上才算就绪。没连上就如实显示「未就绪」，
+        // ⛔ 不按 EC 通道假装已就绪 —— 两支模具 EC 地址完全不同，写错地址比不显示更糟。
+        if (WpfBackend.IsBaolongdaBackend(probe))
+        {
+            bool mailboxReady = _services?.BackendStatus.Connected ?? probe.Connected;
+            SetBackendStatus(
+                mailboxReady ? WpfStrings.BackendNonGcuReady : WpfStrings.BackendNonGcuNotReady,
+                mailboxReady ? "#4ADE80" : "#F59E0B",
+                mailboxReady
+                    ? WpfStrings.L("宝龙达 WMI 信箱已连接（MICommonInterface / MiInterface）", "Baolongda WMI mailbox connected (MICommonInterface / MiInterface)")
+                    : WpfStrings.L("宝龙达 WMI 信箱未就绪：root\\WMI:MICommonInterface 未注册或 MiInterface 不可用；此时不做任何 EC 写入",
+                        "Baolongda WMI mailbox not ready: root\\WMI:MICommonInterface is not registered or MiInterface is unavailable; no EC writes are attempted"));
             return;
         }
         if (_services?.BackendStatus.IsNonGcuBackend ?? probe.IsNonGcuBackend)
@@ -9012,7 +9450,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             bool noSwitchButHasDgpu = !gpuSwitchSupported && dgpuPresent;
             // 核显机型（无界/星耀 APU）：没有显卡模式可切，但显卡传感器（温度/占用/副扇转速）就在这一行，
             // 所以这一行照样显示，只把三档切换按钮藏起来（标题退化成「显卡」）。
-            bool igpuSensorPresent = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsSmuCustomApu;
+            bool igpuSensorPresent = L_Mechrevo.WpfP0.Services.WpfBackend.GpuTelemetryCapability;
             bool gpuModeSwitchable = gpuSwitchSupported || directSupported
                 || gpuHotSwapCap
                 || umiGpuMode || noSwitchButHasDgpu;
@@ -9020,6 +9458,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             // 三档显卡模式按钮一律不显示 —— 没有可切的目标。
             bool igpuOnlyMachine = hw != null && L_Mechrevo.WpfP0.Services.WpfBackend.DgpuGeneration == MechrevoLite.Gpu.DgpuGenerationKind.NoDgpu && !hw.DgpuEverPresent;
             bool gpuModeRowVisible = gpuSwitchSupported && !igpuOnlyMachine;
+            _gpuModeRowVisibleCache = gpuModeRowVisible;
             GpuSection.Visibility = (!nucNoGpuSwitch
                 && (igpuOnlyMachine || (!gpuRowHidden && (gpuModeSwitchable || igpuSensorPresent || dgpuPresent))))
                 ? Visibility.Visible
@@ -9037,9 +9476,14 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             ScreenSection.Visibility = (L_Mechrevo.WpfP0.Services.WpfBackend.SupportsFeature("RefreshRate", hasWindowsRefresh || platform.WmiBrightnessAvailable || _backendProbe?.Hw?.SupportsDisplayRefresh == true) || SupportsOemCalibration || SupportsLcdOverdrive || SupportsMiniled || localIccAvailable) ? Visibility.Visible : Visibility.Collapsed;
             AutoRefreshSwitch.Visibility = platform.AutoRefreshVisible ? Visibility.Visible : Visibility.Collapsed;
             bool hasKeyboard = EcKeyboardActive
-                ? EcKeyboardControllable
-                : L_Mechrevo.WpfP0.Services.WpfBackend.FeatureState("KeyboardLight") == 1
-                    || L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsNucUmiFamily;
+? EcKeyboardControllable
+: L_Mechrevo.WpfP0.Services.WpfBackend.FeatureState("KeyboardLight") == 1
+|| L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsNucUmiFamily;
+// 灯光硬件自主的机型（星耀 KBST）：软件只能设超时，不显示键盘灯开关/效果行。
+if (hasKeyboard && L_Mechrevo.WpfP0.Services.WpfBackend.KeyboardLightHardwareAutonomous)
+{
+hasKeyboard = false;
+}
         // 旧判据只算硬件事实，门控与 shadow 统一交给 ResolveLightChannel（同一功能不判两次）
         bool legacyLightbar = (hw?.SupportsLightbar ?? false)
             || _services?.Lighting.LocalLightbarSupported == true
@@ -9060,17 +9504,14 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
   FillLightChannelEffects();
   FillLightIdleOptions();
   _services?.Lighting.ApplyHardwareLightIdleTimer();
-  SyncLightSwitchesFromHardware();
+  _ = SyncLightSwitchesFromHardwareAsync();
   // 机型/后端相关的那几项判据已挪到 FeatureVisibility.CustomMode，这里不再本地重算。
             bool allowPerfOnBattery = AppConfig.Is("perf_allow_on_battery")
                 && System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus
                     != System.Windows.Forms.PowerLineStatus.Online;
             // 自定义入口的判据在后端（FeatureVisibility.CustomMode），界面只取结论：
             // 换界面时判据还在后端，不会因为重写界面把入口丢掉。
-            bool customAllowed = MechrevoLite.Hardware.FeatureVisibility.CustomMode(
-                L_Mechrevo.WpfP0.Services.WpfBackend.HwOrProgram,
-                IsEcModeActive,
-                L_Mechrevo.WpfP0.Services.WpfBackend.MachineGcuConnected);
+            bool customAllowed = WpfBackend.ShowCustomMode(IsEcModeActive);
             CustomModeButton.Visibility = customAllowed ? Visibility.Visible : Visibility.Collapsed;
             ExtremeModeButton.Visibility = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsIntelNuc ? Visibility.Visible : Visibility.Collapsed;
             ApplyModeSegmentDensity();
@@ -9080,7 +9521,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         bool vendorNucModes = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsIntelNuc
             && !L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu
             && !L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsSmuCustomApu;
-        TurboModeButton.Visibility = (ShouldShowTurboMode(caps) || vendorNucModes)
+        TurboModeButton.Visibility = (ShouldShowTurboMode(caps) || vendorNucModes || HasNoFirmwareCustomSlot())
             ? Visibility.Visible
             : Visibility.Collapsed;
             // 50 系默认两个狂暴；其它机型默认只显示狂暴。GCU 明确不支持才隐藏。
@@ -9274,7 +9715,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             {
                 try
                 {
-                    Dispatcher.BeginInvoke(new Action(RefreshLiquidCoolingUi));
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        RefreshLiquidCoolingUi();
+                        _wideWindow?.RefreshLiquidCooling();
+                    }));
                 }
                 catch
                 {
@@ -9313,6 +9758,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     internal int WideLiquidPump => EnsureWaterCoolerRouting()?.PumpProfile ?? -1;
+
+    internal bool WideLiquidUsesBlePumpProfiles => EnsureWaterCoolerRouting()?.IsBleRoute == true;
 
     internal int WideLiquidFan => EnsureWaterCoolerRouting()?.FanProfile ?? -1;
 
@@ -9496,12 +9943,14 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 return;
             }
             LiquidStatusButton.Content = WideLiquidConnected ? "已连接" : "未连接";
-            LiquidPumpCombo.IsEnabled = true;
+            bool curveEnabled = routing?.CurveEnabled == true;
+            LiquidPumpCombo.IsEnabled = !curveEnabled;
             LiquidFanCombo.IsEnabled = true;
             LiquidCurveButton.Visibility = Visibility.Visible;
             _syncingLiquid = true;
-            SelectComboByTag(LiquidPumpCombo, routing?.PumpProfile ?? _backendProbe?.Hw?.LcPumpControl ?? -1);
-            if (routing?.CurveEnabled == true)
+            SyncLiquidPumpChoices(LiquidPumpCombo, bleSupported, curveEnabled);
+            SelectComboByTag(LiquidPumpCombo, curveEnabled ? -1 : (routing?.PumpProfile ?? _backendProbe?.Hw?.LcPumpControl ?? -1));
+            if (curveEnabled)
             {
                 SelectComboByString(LiquidFanCombo, "curve");
             }
@@ -9694,6 +10143,29 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     combo.SelectedIndex = index;
                 }
                 return;
+            }
+        }
+    }
+
+    internal static void SyncLiquidPumpChoices(ComboBox combo, bool directBle, bool curveEnabled)
+    {
+        foreach (ComboBoxItem item in combo.Items.OfType<ComboBoxItem>())
+        {
+            switch (item.Tag as string)
+            {
+                case "-1":
+                    item.Content = curveEnabled ? WpfStrings.L("曲线控制", "Curve controlled") : WpfStrings.AutoOption;
+                    break;
+                case "0":
+                    item.Content = directBle ? WpfStrings.L("巡航", "Cruise") : "45%";
+                    break;
+                case "1":
+                    item.Visibility = directBle ? Visibility.Collapsed : Visibility.Visible;
+                    item.IsEnabled = !directBle;
+                    break;
+                case "2":
+                    item.Content = directBle ? WpfStrings.L("极速", "Turbo") : "90%";
+                    break;
             }
         }
     }
@@ -10056,55 +10528,97 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     }
 
     /// <summary>风扇速度行：显隐与档位都由后端判定，界面只做勾选与转发。</summary>
-    private void RefreshFanSpeedRow()
+    private readonly SemaphoreSlim _fanTierGate = new(1, 1);
+    private long _fanTierRequest;
+    private bool _fanTierBusy;
+
+    private void RefreshFanSpeedRow(int? sampledTier = null)
     {
-        if (_backendProbe == null)
-        {
-            FanSpeedRow.Visibility = Visibility.Collapsed;
-            return;
-        }
         string? modeId = CurrentModeId();
-        bool allowed = _backendProbe.FanTierSupported
-            && modeId != null
-            && modeId != "turbo";
-        FanSpeedRow.Visibility = allowed ? Visibility.Visible : Visibility.Collapsed;
-        if (!allowed)
+        BackendProbe? probe = _backendProbe;
+        bool show = probe?.FanTierSupported == true && modeId != null && modeId != "turbo";
+        FanSpeedRow.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show || probe == null || modeId == null)
         {
+            if (_fanTierModeApplied != null)
+            {
+                Interlocked.Increment(ref _fanTierRequest);
+                _fanTierBusy = false;
+            }
             _fanTierModeApplied = null;
             return;
         }
-        // 切到该模式时套用它自己记住的档位（静音默认慢、平衡/自定义默认中）。
         if (!string.Equals(_fanTierModeApplied, modeId, StringComparison.Ordinal))
         {
             _fanTierModeApplied = modeId;
-            _backendProbe.ApplyFanTier(_backendProbe.FanTierRemembered(modeId), modeId);
+            _ = ApplyFanTierAsync(probe, modeId, null);
         }
-        int tier = _backendProbe.FanTierCurrent(modeId);
+        else if (!_fanTierBusy && sampledTier is int tier)
+        {
+            RenderFanTier(tier >= 0 ? tier : probe.FanTierRemembered(modeId));
+        }
+    }
+
+    private void RenderFanTier(int tier)
+    {
         FanSlowButton.IsChecked = tier == 0;
         FanMidButton.IsChecked = tier == 1;
         FanFastButton.IsChecked = tier == 2;
     }
 
-    private void FanSpeed_Click(object sender, RoutedEventArgs e)
+    private async Task ApplyFanTierAsync(BackendProbe probe, string modeId, int? requestedTier)
     {
-        if (_backendProbe == null)
+        var link = probe.ReadRefreshLink();
+        if (link.Identity == null) return;
+        long request = Interlocked.Increment(ref _fanTierRequest);
+        long modeTick = _pendingModeTick;
+        bool Current() => !_appClosing && ReferenceEquals(probe, _backendProbe)
+            && link == probe.ReadRefreshLink() && modeTick == Volatile.Read(ref _pendingModeTick)
+            && request == Volatile.Read(ref _fanTierRequest);
+        _fanTierBusy = true;
+        try
         {
-            return;
+            await _fanTierGate.WaitAsync();
+            try
+            {
+                if (!Current()) return;
+                InvalidateBackendRefresh();
+                var result = await Task.Run(() =>
+                {
+                    if (!Current()) return (Applied: false, Tier: -1);
+                    bool applied = probe.ApplyFanTier(requestedTier ?? probe.FanTierRemembered(modeId), modeId);
+                    return (Applied: applied, Tier: probe.FanTierCurrent(modeId));
+                });
+                if (!Current()) return;
+                RenderFanTier(result.Tier);
+                if (requestedTier is int tier)
+                {
+                    StatusText.Text = result.Applied ? "风扇档位已切换：" + WpfBackend.FanTierName(tier) : "风扇档位写入失败";
+                }
+            }
+            finally
+            {
+                _fanTierGate.Release();
+            }
         }
+        catch (Exception ex)
+        {
+            Logger.WriteErrorIfChanged("fan-tier", "[fan-tier] 档位写入失败：" + ex.Message);
+        }
+        finally
+        {
+            if (request == _fanTierRequest) _fanTierBusy = false;
+        }
+    }
+
+    private async void FanSpeed_Click(object sender, RoutedEventArgs e)
+    {
+        if (_backendProbe is not { } probe || CurrentModeId() is not string modeId) return;
         int tier = ReferenceEquals(sender, FanSlowButton) ? 0
             : ReferenceEquals(sender, FanMidButton) ? 1
             : ReferenceEquals(sender, FanFastButton) ? 2
             : -1;
-        if (tier < 0)
-        {
-            return;
-        }
-        string? modeId = CurrentModeId();
-        bool ok = _backendProbe.ApplyFanTier(tier, modeId);
-        RefreshFanSpeedRow();
-        StatusText.Text = ok
-            ? ("风扇档位已切换：" + MechrevoLite.Hardware.EcFanTier.TierName(tier))
-            : "风扇档位写入失败";
+        if (tier >= 0) await ApplyFanTierAsync(probe, modeId, tier);
     }
 
     private async void GpuOverclock_Click(object sender, RoutedEventArgs e)
@@ -10936,7 +11450,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private static bool EcKeyboardHid => EcKeyboardFacts.Hid;
 
-    private static bool EcKeyboardWhite => EcKeyboardFacts.White;
+    private static bool EcKeyboardWhite => WpfBackend.IsEcWhiteKeyboard;
 
     private static bool EcKeyboardSingleZone => EcKeyboardFacts.SingleZone;
 
@@ -11050,57 +11564,80 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void SyncLightSwitchesFromHardware()
+    private bool _lightingUiRefreshInFlight;
+    private long _lightingUiRevision;
+
+    private async Task SyncLightSwitchesFromHardwareAsync()
     {
-        var hw = _backendProbe?.Hw;
-        if (hw == null || !L_Mechrevo.WpfP0.Services.WpfBackend.MachineConnected)
+        ++_lightingUiRevision;
+        if (_lightingUiRefreshInFlight) return;
+        _lightingUiRefreshInFlight = true;
+        try
         {
-            return;
+            long revision;
+            do
+            {
+                revision = _lightingUiRevision;
+                if (_appClosing || _backendProbe is not { } probe) return;
+                var link = probe.ReadRefreshLink();
+                BackendRoute route = _backendRoute;
+                if (!link.IsConnected && route != BackendRoute.Ec) return;
+                AppServices? services = _services;
+                long userRevision = Volatile.Read(ref _backendRefreshRevision);
+                var lights = await Task.Run(() => probe.ReadLightingSwitches(services, allowOfflineEcLogo: route == BackendRoute.Ec));
+                if (!_appClosing && route == _backendRoute && ReferenceEquals(probe, _backendProbe) && link == probe.ReadRefreshLink()
+                    && revision == _lightingUiRevision
+                    && userRevision == Volatile.Read(ref _backendRefreshRevision))
+                {
+                    RenderLightingSwitches(lights);
+                }
+            } while (revision != _lightingUiRevision);
         }
-        bool suspended = L_Mechrevo.WpfP0.Services.WpfBackend.IsLightingTemporarilySuspended;
+        catch (Exception ex)
+        {
+            Logger.WriteErrorIfChanged("light-ui-refresh", "[light] 状态刷新失败：" + ex.Message);
+        }
+        finally
+        {
+            _lightingUiRefreshInFlight = false;
+        }
+    }
+
+    private void RenderLightingSwitches(BackendProbe.LightingSwitchSnapshot? snapshot)
+    {
+        if (snapshot == null) return;
+        bool suspended = WpfBackend.IsLightingTemporarilySuspended;
         _syncingLighting = true;
         try
         {
-            // 这里必须区分“硬件回读值”和“用户刚点的 pending 值”：
-            // 旧逻辑先把 pending 覆盖进 effective，再拿 effective 和 pending 比较 ⇒ 永远相等、
-            // pending 在第一条状态包就被清掉，下一拍又按仍然为 false 的硬件回读把开关压回去。
-            bool hardwareKeyboardPower = IsHidKeyboard()
-                ? (L_Mechrevo.WpfP0.Services.WpfBackend.rgb?.KbPowerOn ?? hw.KeyboardPower)
-                : hw.KeyboardPower;
-            if (_pendingKeyboardPower is bool pendingPower)
+            if (snapshot.HardwareKeyboardPower is bool hardwareKeyboardPower)
             {
-                // 只有硬件回读真正追上用户请求才清 pending。
-                if (hardwareKeyboardPower != pendingPower)
+                if (_pendingKeyboardPower is bool pendingPower)
                 {
-                    // 保持按钮为用户刚点的状态，等硬件回读追上；不再被旧硬件值弹回。
-                    KeyboardLightSwitch.IsChecked = pendingPower;
+                    // 只有硬件回读真正追上用户请求才清 pending。
+                    if (hardwareKeyboardPower != pendingPower)
+                    {
+                        // 保持按钮为用户刚点的状态，等硬件回读追上；不再被旧硬件值弹回。
+                        KeyboardLightSwitch.IsChecked = WpfBackend.LightSwitchOn(pendingPower, suspended);
+                    }
+                    else
+                    {
+                        _pendingKeyboardPower = null;
+                        KeyboardLightSwitch.IsChecked = WpfBackend.LightSwitchOn(hardwareKeyboardPower, suspended);
+                    }
                 }
                 else
                 {
-                    _pendingKeyboardPower = null;
-                    KeyboardLightSwitch.IsChecked = L_Mechrevo.WpfP0.Services.WpfBackend.LightSwitchOn(
-                        MechrevoLite.KeyboardLightingDecision.ShouldWrite(L_Mechrevo.WpfP0.Services.WpfBackend.MachineConnected, hardwareKeyboardPower), suspended);
-                }
-            }
-            else
-            {
-                // EC 模式的 HID 单键键盘没有回读通道：不能拿 GCU 电源位（在 EC 下恒为 false）压成"关"。
-                if (_services?.Lighting.ResolveKeyboardSwitchState() is bool ecOn && IsHidKeyboard())
-                {
-                    KeyboardLightSwitch.IsChecked = ecOn && !suspended;
-                }
-                else
-                {
-                    bool keyboardOn = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsBaolongda
+                    bool keyboardOn = snapshot.EcKeyboardPower ?? (snapshot.IsBaolongda
                         ? hardwareKeyboardPower
-                        : MechrevoLite.KeyboardLightingDecision.ShouldWrite(L_Mechrevo.WpfP0.Services.WpfBackend.MachineConnected, hardwareKeyboardPower);
-                    KeyboardLightSwitch.IsChecked = L_Mechrevo.WpfP0.Services.WpfBackend.LightSwitchOn(keyboardOn, suspended);
+                        : MechrevoLite.KeyboardLightingDecision.ShouldWrite(true, hardwareKeyboardPower));
+                    KeyboardLightSwitch.IsChecked = WpfBackend.LightSwitchOn(keyboardOn, suspended);
                 }
             }
-            SetSwitchFromQuick("lightbar", LightStripSwitch, suspended, 0);
-            SetSwitchFromQuick("logolight", LogoLightSwitch, suspended, 1);
-            SetSwitchFromQuick("hingelight", LightHingeSwitch, suspended, 2);
-            SetSwitchFromQuick("synclight", LightSyncSwitch, suspended, 3);
+            SetSwitchFromQuick(snapshot.Lightbar, LightStripSwitch, suspended, 0);
+            SetSwitchFromQuick(snapshot.Logo, LogoLightSwitch, suspended, 1);
+            SetSwitchFromQuick(snapshot.Hinge, LightHingeSwitch, suspended, 2);
+            SetSwitchFromQuick(snapshot.Sync, LightSyncSwitch, suspended, 3);
         }
         finally
         {
@@ -11108,24 +11645,23 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void SetSwitchFromQuick(string key, CheckBox target, bool suspended, int index)
+    private void SetSwitchFromQuick(bool? sampledPower, CheckBox target, bool suspended, int index)
     {
-        var hw = L_Mechrevo.WpfP0.Services.WpfBackend.HwOrProgram;
-        if (hw.QuickSwitches == null || !hw.QuickSwitches.TryGetValue(key, out bool power))
+        if (sampledPower is not bool power)
         {
             return;
         }
-        bool shown = L_Mechrevo.WpfP0.Services.WpfBackend.LightSwitchOn(power, suspended);
         if (_pendingChannelPower[index] is bool pending)
         {
-            // 用户刚点的状态优先；回读未追上则保持按钮，不用超时强制回填。
-            if (shown != pending)
+            // 用原始状态确认电源操作，临时熄灯只影响显示。
+            if (power != pending)
             {
+                target.IsChecked = WpfBackend.LightSwitchOn(pending, suspended);
                 return;
             }
             _pendingChannelPower[index] = null;
         }
-        target.IsChecked = shown;
+        target.IsChecked = WpfBackend.LightSwitchOn(power, suspended);
     }
 
     private void InitLightingControls()
@@ -11146,7 +11682,9 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             KeyboardLightSwitch.IsChecked = false;
         }
         LightStripSwitch.IsChecked = LoadChannelPower("HidLightbar/Ctrl", LightingCatalog.LightbarEffects[0].Effect);
-        LogoLightSwitch.IsChecked = LoadChannelPower("HidLightbar_Logo/Ctrl", CurrentLogoEffectsForBackend()[0].Effect);
+        LogoLightSwitch.IsChecked = WpfBackend.LightSwitchOn(
+            WpfBackend.LoadLightChannelSettings(LightingTopics.Logo, "Single").PowerOn,
+            WpfBackend.IsLightingTemporarilySuspended);
         LightHingeSwitch.IsChecked = LoadChannelPower("HidLightbar_Hinge/Ctrl", LightingCatalog.HingeEffects[0].Effect);
         LightSyncSwitch.IsChecked = LoadChannelPower("HidLightbar_Sync/Ctrl", LightingCatalog.SyncEffects[0].Effect);
         FillLightIdleOptions();
@@ -11162,8 +11700,8 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             int current = _services?.Lighting.LightIdleSeconds ?? AppConfig.Get("lighting_idle_seconds", 0);
             foreach ((string Label, int Seconds) option in LightingCatalog.KeyboardAutoOffOptions)
             {
-                // 星耀 WMAA 只有两档：[3,12,1,0] 常亮 / [3,12,0,0] 10 秒。
-                if (xingyao && option.Seconds != 0 && option.Seconds != 10)
+                // 星耀 WMAA：常亮 = [3,12,1,0]、10 秒 = [3,12,0,0]（实测）；15/30/60 秒走试写 + GKBT 读回校验。
+                if (xingyao && !IsXingyaoKeyboardTimeoutOption(option.Seconds))
                 {
                     continue;
                 }
@@ -11185,7 +11723,12 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
     }
 
-    private void LightIdleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    // 星耀：常亮 / 10 秒已实测；15 / 30 / 60 秒走试写 + 读回校验；其余档位不提供。
+private static bool IsXingyaoKeyboardTimeoutOption(int seconds)
+{
+return seconds == 0 || seconds == 10 || seconds == 15 || seconds == 30 || seconds == 60;
+}
+private void LightIdleCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_syncingLighting)
         {
@@ -11198,18 +11741,36 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         if (XingyaoQuickApplicable())
         {
             bool alwaysOn = seconds <= 0;
-            if (!L_Mechrevo.WpfP0.Services.WpfBackend.XingyaoSetKeyboardSleepTimeout(alwaysOn, out string xyDetail))
-            {
-                StatusText.Text = "星耀键盘睡眠设置失败：" + xyDetail;
-                return;
-            }
-            AppConfig.Set("lighting_idle_seconds", seconds);
-            AppConfig.Flush();
-            StatusText.Text = alwaysOn
-                ? "键盘灯：常亮（星耀 WMAA）"
-                : "键盘灯：10 秒后关闭（星耀 WMAA）";
-            Logger.WriteError("[xingyao-quick] " + xyDetail);
-            return;
+if (!L_Mechrevo.WpfP0.Services.WpfBackend.XingyaoSetKeyboardSleepSeconds(seconds, out string xyDetail))
+{
+// 未验证成功就不落盘：下拉退回到当前生效值，如实提示。
+int effective = AppConfig.Get("lighting_idle_seconds", 0);
+_syncingLighting = true;
+try
+{
+foreach (object option in LightIdleCombo.Items)
+{
+if (option is ComboBoxItem candidate && int.TryParse(candidate.Tag as string, out int candidateSeconds) && candidateSeconds == effective)
+{
+LightIdleCombo.SelectedItem = candidate;
+break;
+}
+}
+}
+finally
+{
+_syncingLighting = false;
+}
+StatusText.Text = "星耀键盘超时设置未成功：" + xyDetail;
+return;
+}
+AppConfig.Set("lighting_idle_seconds", seconds);
+AppConfig.Flush();
+StatusText.Text = alwaysOn
+? "键盘灯：常亮（星耀 WMAA）"
+: ("键盘灯：" + seconds + " 秒后关闭（星耀 WMAA）");
+Logger.WriteError("[xingyao-quick] " + xyDetail);
+return;
         }
         // 统一：所有后端都写同一个键，关灯由窗口空闲计时器对所有通道执行。
         WideSetLightIdleSeconds(seconds);
@@ -11244,11 +11805,14 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             }
             try
             {
-                new LightEditorWindow("Keyboard/Ctrl", WpfStrings.HidKeyboardWindow_Text_9, EcKeyboardEffects(),
+                SyncEcKeyboardSwitch();
+                var editor = new LightEditorWindow(LightingTopics.Keyboard, WpfStrings.HidKeyboardWindow_Text_9, EcKeyboardEffects(),
                     whiteBacklightOnly: EcKeyboardWhite,
                     applyIntent: (applyTopic, applyEffect, applyLight, applySpeed, applyColor, applyOn) =>
                         WideApplyLightAsync(applyTopic, applyEffect, applyLight, applySpeed, applyColor, applyOn))
-                { Owner = this }.ShowDialog();
+                { Owner = this };
+                editor.ObservePowerFrom(this);
+                editor.ShowDialog();
             }
             catch (Exception ex)
             {
@@ -11272,7 +11836,9 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         var perKeyView = L_Mechrevo.WpfP0.Services.PerKeyRgbView.Attach();
             if (perKeyView != null)
             {
-                new HidKeyboardWindow(perKeyView) { Owner = this }.ShowDialog();
+                var editor = new HidKeyboardWindow(perKeyView) { Owner = this };
+                editor.ObservePowerFrom(this);
+                editor.ShowDialog();
             }
         FillKeyboardEffects();
     }
@@ -11288,31 +11854,60 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         OpenLightEditor("HidLightbar_Logo/Ctrl", WpfStrings.LightTitleLogo, CurrentLogoEffectsForBackend());
     }
 
-    private void CheckLightingIdle()
+    private bool _lightingIdleChecking;
+
+    private async Task CheckLightingIdleAsync()
     {
-        _ = ReconcileLightingPowerAsync();
-        BackendProbe? probe = _backendProbe;
-        if (probe == null)
+        if (_lightingIdleChecking || _appClosing || _backendRoute == BackendRoute.None
+            || _backendProbe is not { Connected: true } probe)
         {
             return;
         }
+        _lightingIdleChecking = true;
+        try
+        {
+            BackendRoute route = _backendRoute;
+            var link = probe.ReadRefreshLink();
+            if (link.Identity == null) return;
+            bool ready = link.GcuConnected ? probe.Service != null : link.IsConnected;
+            if (!ready && WpfBackend.rgb?.IsConnected == true && IsHidKeyboard())
+            {
+                ready = true;
+            }
+            if (!ready && route == BackendRoute.Ec)
+            {
+                ready = await Task.Run(() => WpfBackend.AcpiDriverAvailable);
+            }
+            if (!ready || _appClosing || !ReferenceEquals(probe, _backendProbe)
+                || route != _backendRoute || link != probe.ReadRefreshLink())
+            {
+                return;
+            }
+            TimedUiAction("CheckLightingIdle", CheckLightingIdle);
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteErrorIfChanged("light-idle-check", "[light-idle] 空闲检查失败：" + ex.Message);
+        }
+        finally
+        {
+            _lightingIdleChecking = false;
+        }
+    }
+
+    private void CheckLightingIdle()
+    {
+        _ = ReconcileLightingPowerAsync();
         // 统一配置：宝龙达/同方/EC/NUC 都走同一把开关与同一个计时器，关了就是全通道都不关灯。
         int timeoutSeconds = _services?.Lighting.LightIdleSeconds ?? AppConfig.Get("lighting_idle_seconds", 0);
-        // GCU 模式：计时器在 GCU 固件里（Setting/Control 的 Mins 字段按秒计数，10 秒档也支持），
-        // LM 只把档位发下去，自己不再计时关灯，免得两边同时点火。
+        // GCU 固件也有一套关灯计时（Setting/Control 的 Mins 字段，按秒收值），但它只在灯效归固件时才成立：
+        // HID/单键机器的灯是 LM 逐帧推送驱动的，固件的空闲判据被这些写操作一直刷新，永远到不了点。
+        // 所以固件那套只做档位对齐兜底，真正的计时关灯一律由下面的软件计时执行。
         if (timeoutSeconds > 0
             && L_Mechrevo.WpfP0.Services.WpfBackend.MachineGcuConnected
-            && !MechrevoLite.Hardware.GcuEcMode.IsEcMode)
+            && !WpfBackend.EcModeActive)
         {
-            if (_lightingIdleSuspended)
-            {
-                _lightingIdleSuspended = false;
-                L_Mechrevo.WpfP0.Services.WpfBackend.LightingIdleSuspended = false;
-                _ = RestoreAllLightsAsync();
-            }
-            // 重启后 GCU 固件里的计时器可能和界面上显示的档位对不上 ⇒ 不一致就补发一次命令。
             ReconcileGcuLightIdleTimer(timeoutSeconds);
-            return;
         }
         // 亚分钟选项由 LM 软件计时；1s tick 保证“20秒”实际落在 20~21s，而不是 2s tick 拖到 22s+。
         TimeSpan desiredTick = timeoutSeconds > 0 && timeoutSeconds < 60
@@ -11331,7 +11926,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                 // 关闭自动关灯时，把刚才因空闲熄灭的灯按快照恢复回来。
                 _ = RestoreAllLightsAsync();
             }
-            MaybeKeepAliveKeyboardLight();
+            _ = MaybeKeepAliveKeyboardLightAsync();
             return;
         }
         double idleSeconds = NativeMethods.GetIdleTime().TotalSeconds;
@@ -11362,10 +11957,13 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private long _gcuIdleTimerCheckedTick;
     private bool _gcuIdleTimerPushedThisRun;
+    private int _gcuIdleTimerPushCount;
+    private int _gcuIdleTimerLastUiSeconds = -1;
+    private const int GcuIdleTimerPushLimit = 3;
 
     /// <summary>
-    /// GCU 模式下的自动关灯档位对齐：固件重启后它自己的计时器常常和界面不一致，
-    /// 这里比对读回来的档位，不一致（或本次还没发过且读不到）就补发一次，限频 10 秒。
+    /// GCU 模式下的自动关灯档位对齐：固件重启后它自己的计时器可能和界面对不上，
+    /// 这里比对读回来的值，不一致就补发一次（限频 10 秒，每次运行最多补发 3 次）。
     /// </summary>
     private void ReconcileGcuLightIdleTimer(int timeoutSeconds)
     {
@@ -11375,10 +11973,21 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         _gcuIdleTimerCheckedTick = now;
-        int backendMinutes = _backendProbe?.Hw?.CloseTimerMinutes ?? -1;
-        bool unknown = backendMinutes < 0;
-        int backendSeconds = unknown ? -1 : backendMinutes * 60;
-        if (!unknown && backendSeconds == timeoutSeconds)
+        if (_gcuIdleTimerLastUiSeconds != timeoutSeconds)
+        {
+            // 用户改了档位：重新给满补发次数。
+            _gcuIdleTimerLastUiSeconds = timeoutSeconds;
+            _gcuIdleTimerPushCount = 0;
+            _gcuIdleTimerPushedThisRun = false;
+        }
+        // 通道断着就别补发：每次发布要等到 5 秒超时才失败，界面会一顿一顿的。
+        if (_backendProbe is not { Hw.IsGcuConnected: true, Service: not null })
+        {
+            return;
+        }
+        int backendRaw = _backendProbe?.Hw?.CloseTimerMinutes ?? -1;
+        bool unknown = backendRaw < 0;
+        if (!unknown && SameLightIdleValue(backendRaw, timeoutSeconds))
         {
             _gcuIdleTimerPushedThisRun = true;
             return;
@@ -11388,10 +11997,25 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             // 本次已经发过、又读不到回值：不再反复发，等固件报上来。
             return;
         }
-        Logger.WriteError("[light-idle] GCU 计时器与界面不一致（后端 "
-            + (unknown ? "未知" : backendSeconds + " 秒") + " · 界面 " + timeoutSeconds + " 秒）⇒ 补发档位");
+        if (_gcuIdleTimerPushCount >= GcuIdleTimerPushLimit)
+        {
+            Logger.WriteLine(
+                "[light-idle] 本次运行已补发 " + _gcuIdleTimerPushCount + " 次仍未对齐（后端 "
+                + (unknown ? "未知" : backendRaw.ToString()) + " · 界面 " + timeoutSeconds + " 秒）⇒ 不再补发");
+            return;
+        }
+        _gcuIdleTimerPushCount++;
+        Logger.WriteLine("[light-idle] GCU 计时器与界面不一致（后端 "
+            + (unknown ? "未知" : backendRaw.ToString()) + " · 界面 " + timeoutSeconds + " 秒）⇒ 第 "
+            + _gcuIdleTimerPushCount + " 次补发档位");
         _services?.Lighting.ApplyHardwareLightIdleTimer();
         _gcuIdleTimerPushedThisRun = true;
+    }
+
+    /// <summary>后端该字段与界面档位同口径（都是秒），直接比；0 = 关闭。</summary>
+    private static bool SameLightIdleValue(int backendRaw, int timeoutSeconds)
+    {
+        return backendRaw >= 0 && backendRaw == Math.Max(0, timeoutSeconds);
     }
 
     private int _lightingKeepAliveTicks;
@@ -11402,21 +12026,23 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
     /// 自动关灯=关闭时的保活：只读检查可读通道，发现“原本是开、现在灭了”就重新点亮。
     /// <para>只处理能回读的通道（EC 单区/白光键盘）；HID 单键键盘没有回读，无法判断，⛔ 不盲写。</para>
     /// </summary>
-    private void MaybeKeepAliveKeyboardLight()
+    private bool _lightingKeepAliveReading;
+
+    private async Task MaybeKeepAliveKeyboardLightAsync()
     {
         // 2s tick × 8 ≈ 16s 检查一次，避免频繁读写 EC。
-        if (++_lightingKeepAliveTicks < 8)
+        if (_lightingKeepAliveReading || ++_lightingKeepAliveTicks < 8)
         {
             return;
         }
         _lightingKeepAliveTicks = 0;
-        if (_backendProbe == null || _lightingIdleSuspended)
+        if (_backendProbe is not { } probe || _lightingIdleSuspended || _services?.Lighting is not { } lighting)
         {
             return;
         }
         // 亮度键由固件自管（声明 hotkey=0）时，用户按快捷键关灯就是用户意图，
         // 保活不能把它拉回来，否则表现是“关灯后 5~16 秒自己又亮了”。
-        if (MechrevoLite.Hardware.EcKeyboardLight.HotkeyByFirmware)
+        if (WpfBackend.EcKbdHotkeyByFirmware)
         {
             _lightingKeepAliveLastOn = null;
             return;
@@ -11426,9 +12052,27 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             _lightingKeepAliveLastOn = null;
             return;
         }
-        if (_services?.Lighting.TryReadKeyboardPowerReadback(out bool on) != true)
+        var link = probe.ReadRefreshLink();
+        long revision = Volatile.Read(ref _backendRefreshRevision);
+        _lightingKeepAliveReading = true;
+        bool? sampled;
+        try
         {
-            // 没有真实回读（HID 单键 / 非 EC）：⛔ 不拿镜像当硬件真值，跳过保活。
+            sampled = await Task.Run<bool?>(() => lighting.TryReadKeyboardPowerReadback(out bool power) ? power : null);
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteErrorIfChanged("light-keepalive", "[light] 保活回读失败：" + ex.Message);
+            return;
+        }
+        finally
+        {
+            _lightingKeepAliveReading = false;
+        }
+        if (sampled is not bool on || _appClosing || _lightingIdleSuspended || _lightingPowerSuspended
+            || KeyboardLightSwitch.IsChecked != true || !ReferenceEquals(probe, _backendProbe)
+            || link != probe.ReadRefreshLink() || revision != Volatile.Read(ref _backendRefreshRevision))
+        {
             return;
         }
         bool? lastOn = _lightingKeepAliveLastOn;
@@ -11439,7 +12083,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         Logger.WriteError("[light] 保活：键盘灯被外部关闭（自动关灯=关闭）⇒ 重新点亮");
-        _ = ApplyKeyboardLightAsync(showStatus: false);
+        await ApplyKeyboardLightAsync(showStatus: false);
     }
 
     private void HookHardwareState()
@@ -11449,7 +12093,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        L_Mechrevo.WpfP0.Services.WpfBackend.UnhookHwStateChanged(hw, OnHardwareLightingStateChanged, OnHardwareModeChanged);
+        if (_stateHookedHw != null)
+        {
+            WpfBackend.UnhookHwStateChanged(_stateHookedHw, OnHardwareLightingStateChanged, OnHardwareModeChanged);
+        }
         _stateHookedHw = hw;
         if (hw != null)
         {
@@ -11469,7 +12116,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         //    应用灯效 → GCU 回包 → 5s 后再次重放 ⇒ 无限循环（NUC 上表现为每 6s 一次的
         //    灯带电源写入 + HID 状态栏反复出现，并会覆盖用户刚调的彩虹亮度/颜色）。
         //    这里只把开关状态同步到界面；真正的恢复只在连接/启动/定时重试时做。
-        Dispatcher.BeginInvoke(new Action(SyncLightSwitchesFromHardware));
+        Dispatcher.BeginInvoke(new Action(() => _ = SyncLightSwitchesFromHardwareAsync()));
     }
 
     /// <summary>
@@ -11578,12 +12225,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private async Task RestoreLightingOnStartupAsync()
     {
-        long now = Environment.TickCount64;
-        if (now - _lastLightingRestoreTick < 5000)
-        {
-            return;
-        }
-        _lastLightingRestoreTick = now;
         _ = MaybeAutoWelcomeAsync(wake: false);
         if (_backendProbe == null
             || _services?.Lighting.HasUserLightingIntent != true
@@ -11593,25 +12234,33 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        // r78：同方单键 RGB 开机闪 —— HID 帧流不要抢在固件/GCU 稳定前接管。
-        if (IsHidKeyboard())
+        // 官方服务在线的机型，开机先等服务把灯控初始化完，别抢在前面接管；本地 EC / HID 通道不需要等。
+        if (!IsEcModeActive && _backendProbe?.Service != null)
         {
-            const long hidStartupDelayMs = 8000;
+            const long gcuStartupDelayMs = 8000;
             long elapsed = Environment.TickCount64 - _bootTick;
-            if (elapsed < hidStartupDelayMs)
+            if (elapsed < gcuStartupDelayMs)
             {
-                if (!_hidStartupDeferred)
+                if (!_gcuStartupDeferred)
                 {
-                    _hidStartupDeferred = true;
+                    _gcuStartupDeferred = true;
                     _ = Task.Run(async () =>
                     {
-                        await Task.Delay((int)(hidStartupDelayMs - elapsed));
+                        await Task.Delay((int)(gcuStartupDelayMs - elapsed));
                         Dispatcher.BeginInvoke(new Action(() => _ = RestoreLightingOnStartupAsync()));
                     });
                 }
                 return;
             }
         }
+        // 节流判断放在延后之前会吞掉延后的那次：延后前不刷新时间戳，真正执行时才记。
+        long now = Environment.TickCount64;
+        if (now - _lastLightingRestoreTick < 5000)
+        {
+            return;
+        }
+        _lastLightingRestoreTick = now;
+        _gcuStartupDeferred = false;
         bool onBattery = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus
             != System.Windows.Forms.PowerLineStatus.Online;
         if (AppConfig.Is("lighting_off_on_battery") && onBattery)
@@ -11636,7 +12285,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     var rgb = L_Mechrevo.WpfP0.Services.WpfBackend.EnsurePerKeyRgb();
                     if (rgb != null && rgb.IsConnected)
                     {
-                        rgb.StopCurrentEffect();
+                        await Task.Run(rgb.StopCurrentEffect);
                         rgb.KbPowerSyncFromHardware(false);
                     }
                 }
@@ -11691,10 +12340,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             return;
         }
-        if (topic == "HidLightbar_Logo/Ctrl" && IsSamePhysicalLightbar())
-        {
-            return;
-        }
         string defaultEffect = topic switch
         {
             "HidLightbar/Ctrl" => CurrentLightbarEffectsForBackend()[0].Effect,
@@ -11703,13 +12348,22 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             _ => LightingCatalog.SyncEffects[0].Effect
         };
         (bool savedPowerOn, bool savedPowerExplicit) = _services?.Lighting.LoadChannelPower(topic) ?? (false, false);
-        if (!savedPowerExplicit)
-        {
-            return;
-        }
+        // 开关先跟存档对齐：没有显式记录时也不能把界面留在上一次的旧状态，否则会出现"界面关着、灯亮着"。
         _syncingLighting = true;
         powerSwitch.IsChecked = savedPowerOn;
         _syncingLighting = false;
+        if (!savedPowerExplicit)
+        {
+            Logger.WriteLine("[light] " + topic + "：没有保存过开关状态 ⇒ 只同步界面，不下发固件");
+            return;
+        }
+        // Logo 与灯带是同一物理通道时只同步开关、不单独下发：
+        // 开关不同步会出现"界面关着、灯却亮着"（唤醒后最容易遇到）。
+        if (topic == "HidLightbar_Logo/Ctrl" && IsSamePhysicalLightbar())
+        {
+            Logger.WriteLine("[light] Logo 与灯带同物理通道 ⇒ 只同步开关=" + (savedPowerOn ? "开" : "关"));
+            return;
+        }
         if (!savedPowerOn)
         {
             await SetLightPowerServiceAsync(topic, false);
@@ -11883,25 +12537,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             await TriggerWelcomeChannelAsync("HidLightbar_Logo/Ctrl");
             await TriggerWelcomeChannelAsync("HidLightbar_Hinge/Ctrl");
 
-            // 键盘
-            if (EcKeyboardActive)
-            {
-                if (EcKeyboardWhite)
-                {
-                    ApplyEcWhiteKeyboard(2);
-                }
-                else
-                {
-                    ApplyEcKeyboard("Rainbow", true, 4);
-                }
-            }
-            else if (IsHidKeyboard())
+            // 键盘：固件迎宾只有 ITE HID 键盘支持，EC 单分区/白光通道不参与。
+            if (IsHidKeyboard())
             {
                 await SetKeyboardEffectServiceAsync("Rainbow");
-            }
-            else if (_backendProbe.Service != null)
-            {
-                await _backendProbe.Service.TriggerWelcomeAsync(reason);
             }
 
             await Task.Delay(3000);
@@ -11987,8 +12626,10 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (IsHidKeyboard() && L_Mechrevo.WpfP0.Services.WpfBackend.rgb != null)
         {
-            L_Mechrevo.WpfP0.Services.WpfBackend.rgb.StopCurrentEffect();
-            L_Mechrevo.WpfP0.Services.WpfBackend.rgb.KbPowerSyncFromHardware(false);
+            var rgb = WpfBackend.rgb;
+            if (rgb == null) return;
+            rgb.KbPowerSyncFromHardware(false);
+            await Task.Run(rgb.StopCurrentEffect);
         }
         else
         {
@@ -12020,6 +12661,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         else
         {
             ok = await SetLightPowerServiceAsync("HidLightbar/Ctrl", false);
+        }
+        // 服务通道不可用（EC 模式）时兜底走本地灯带通道，开关才不会回弹。
+        if (!ok)
+        {
+            ok = TryApplyLocalLight("HidLightbar/Ctrl", on ? effect : "Off", on);
         }
         return ok;
     }
@@ -12079,6 +12725,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         bool requested = LightStripSwitch.IsChecked == true;
+        InvalidateBackendRefresh();
         _pendingChannelPower[0] = requested;
         _pendingChannelTick[0] = Environment.TickCount64;
         LightStripSwitch.IsEnabled = false;
@@ -12093,6 +12740,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (!ok)
         {
+            _pendingChannelPower[0] = null;
             _syncingLighting = true;
             LightStripSwitch.IsChecked = !requested;
             _syncingLighting = false;
@@ -12147,6 +12795,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         bool requested = LightHingeSwitch.IsChecked == true;
+        InvalidateBackendRefresh();
         _pendingChannelPower[2] = requested;
         _pendingChannelTick[2] = Environment.TickCount64;
         LightHingeSwitch.IsEnabled = false;
@@ -12161,6 +12810,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (!ok)
         {
+            _pendingChannelPower[2] = null;
             _syncingLighting = true;
             LightHingeSwitch.IsChecked = !requested;
             _syncingLighting = false;
@@ -12214,6 +12864,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         bool requested = LightSyncSwitch.IsChecked == true;
+        InvalidateBackendRefresh();
         _pendingChannelPower[3] = requested;
         _pendingChannelTick[3] = Environment.TickCount64;
         LightSyncSwitch.IsEnabled = false;
@@ -12228,6 +12879,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (!ok)
         {
+            _pendingChannelPower[3] = null;
             _syncingLighting = true;
             LightSyncSwitch.IsChecked = !requested;
             _syncingLighting = false;
@@ -12285,6 +12937,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _lastKeyboardBrightnessOsd = -2;
         _lastKeyboardPowerForOsd = null;
         _keyboardOsdSilentUntil = Environment.TickCount64 + 2000;
+        InvalidateBackendRefresh();
         _pendingKeyboardPower = requested;
         _pendingKeyboardPowerTick = Environment.TickCount64;
         // 与 0.293.5.1 同判据：不管最终走 HID 还是 GCU 固件键盘，先落下用户意图位。
@@ -12450,7 +13103,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     return;
                 }
                 rgb.ReInitCustomMode();
-                rgb.StartMode(mode);
+                rgb.RestartMode(mode);
                 L_Mechrevo.WpfP0.Services.WpfBackend.MarkKeyboardCustomStatusBaseline();
                 rgb.SaveConfig();
             }
@@ -12487,7 +13140,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
                     }
                     return false;
                 }
-                rgb.StopCurrentEffect();
+                await Task.Run(rgb.StopCurrentEffect);
                 // 0.293.5.1：HID 关灯后同时走固件键盘电源关（NUC/UMI 自带通道，不走 GCU）。
                 var offHw = _backendProbe?.Hw;
                 if (_backendProbe?.Service != null && offHw is { IsConnected: true }
@@ -12528,9 +13181,25 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             rgb.ReInitCustomMode();
             L_Mechrevo.WpfP0.Services.WpfBackend.MarkKeyboardCustomStatusBaseline();
             rgb.KbHidMode = mode;
-            rgb.StartMode(mode);
+            rgb.RestartMode(mode);
             rgb.ApplyBrightnessToDevice();
             rgb.SaveConfig();
+            // 记住用户选的效果号：开机重放靠这条还原，否则只能回退到设备当前模式/单色常亮。
+            try
+            {
+                var savedChannel = L_Mechrevo.WpfP0.Services.WpfBackend
+                    .LoadLightChannelSettings("Keyboard/Ctrl", "hid:" + mode) with
+                {
+                    Effect = "hid:" + mode,
+                    BrightnessPct = rgb.Brightness,
+                    Light = L_Mechrevo.WpfP0.Services.WpfBackend.MapPercentToLevel(rgb.Brightness)
+                };
+                L_Mechrevo.WpfP0.Services.WpfBackend.SaveLightChannelSettings("Keyboard/Ctrl", savedChannel);
+            }
+            catch (Exception ex)
+            {
+                Logger.WriteLine("[light-cfg] 单键 RGB 效果存档失败：" + ex.GetType().Name);
+            }
             if (showStatus) StatusText.Text = WpfStrings.OriginalStyleWindow_xaml_Text_83 + mode;
             return true;
         }
@@ -12579,6 +13248,16 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         bool on = KeyboardLightSwitch.IsChecked == true;
         string effect = item.Tag as string ?? "Single";
+	// HID 单键键盘：下拉里没有 hid: 前缀（旧存档的效果名）时也按 HID 帧流走，
+	// 否则会落到 GCU 的 Keyboard/Ctrl —— EC 模式下 MQTT 未连接，开关点了没反应。
+	if (IsHidKeyboard())
+	{
+		int hidFallback = effect.StartsWith("hid:", StringComparison.Ordinal)
+			? (int.TryParse(effect.AsSpan(4), out int parsedFallback) ? parsedFallback : 1)
+			: Math.Clamp(L_Mechrevo.WpfP0.Services.WpfBackend.rgb?.KbHidMode ?? 1, 1, 9);
+		return await ApplyHidKeyboardAsync(hidFallback, on, showStatus: showStatus);
+	}
+
         if (effect.StartsWith("hid:", StringComparison.Ordinal))
         {
             int hidMode = int.TryParse(effect.AsSpan(4), out int parsedHidMode) ? parsedHidMode : 1;
@@ -12654,6 +13333,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
             return;
         }
         bool requested = LogoLightSwitch.IsChecked == true;
+        InvalidateBackendRefresh();
         _pendingChannelPower[1] = requested;
         _pendingChannelTick[1] = Environment.TickCount64;
         LogoLightSwitch.IsEnabled = false;
@@ -12668,6 +13348,7 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         }
         if (!ok)
         {
+            _pendingChannelPower[1] = null;
             _syncingLighting = true;
             LogoLightSwitch.IsChecked = !requested;
             _syncingLighting = false;
@@ -12680,6 +13361,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private async void LogoEffectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
+        if (!LogoLightAvailable())
+        {
+            return;
+        }
+
         if (_syncingLighting || LogoEffectCombo.SelectedItem is not ComboBoxItem item)
         {
             return;
@@ -12706,6 +13392,11 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
 
     private async Task<bool> ApplyLogoLightAsync(bool restoreEffect = false)
     {
+        if (!LogoLightAvailable())
+        {
+            return false;
+        }
+
         if (_backendProbe == null || LogoEffectCombo.SelectedItem is not ComboBoxItem item)
         {
             return false;
@@ -12725,33 +13416,50 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         {
             ok = await SetLightPowerServiceAsync("HidLightbar_Logo/Ctrl", false);
         }
+
+	// GCU 不在线（EC 模式）时 MQTT 必然失败 ⇒ 改走本地 Logo 通道，开关才不会回弹。
+	if (!ok)
+	{
+		ok = TryApplyLocalLight("HidLightbar_Logo/Ctrl", on ? effect : "Off", on);
+	}
         StatusText.Text = ok ? (on ? WpfStrings.LightLogoSentPrefix + effect : WpfStrings.LightLogoOff) : WpfStrings.LightLogoFailed;
         return ok;
     }
 
-    internal bool SupportsLcdOverdrive
+    /// <summary>Logo 灯能不能下发：声明表/能力位把通道判成 None 时一律不发（这类机型没有 Logo 灯）。</summary>
+    private bool LogoLightAvailable()
     {
-        get
+        bool available = WpfBackend.LogoLightAvailable(_backendProbe);
+        if (!available)
         {
-            // 本地 ACPI 探测成功即显示，不受后端声明压制。
-            if (_backendProbe?.Hw != null && L_Mechrevo.WpfP0.Services.WpfBackend.QueryLcdOverdriveSupport())
-            {
-                return true;
-            }
-            // 本地明确读不到通道（读成功但支持位为空）⇒ 以本地为准，不让能力表硬撑显示。
-            if (L_Mechrevo.WpfP0.Services.WpfBackend.LcdOverdriveChannelState == false)
-            {
-                return false;
-            }
-            bool legacy = _backendProbe?.SupportsLcdOverdrive == true;
-            return _services?.Display.ResolveLcdOverdriveSupport(legacy) ?? legacy;
+            Logger.WriteErrorIfChanged("logo-unavailable", "[logo] 本机没有 Logo 灯通道（声明表/能力位=None）⇒ 跳过下发，不提示失败");
         }
+        return available;
+    }
+
+    internal bool SupportsLcdOverdrive => ReadOverdriveSupport(_backendProbe, _services);
+
+    private static bool ReadOverdriveSupport(BackendProbe? probe, AppServices? services)
+    {
+        // 本地 ACPI 探测成功即显示，不受后端声明压制。
+        if (probe?.Hw != null && L_Mechrevo.WpfP0.Services.WpfBackend.QueryLcdOverdriveSupport())
+        {
+            return true;
+        }
+        // 本地明确读不到通道（读成功但支持位为空）⇒ 以本地为准，不让能力表硬撑显示。
+        if (L_Mechrevo.WpfP0.Services.WpfBackend.LcdOverdriveChannelState == false)
+        {
+            return false;
+        }
+        bool legacy = probe?.SupportsLcdOverdrive == true;
+        return services?.Display.ResolveLcdOverdriveSupport(legacy) ?? legacy;
     }
 
     internal bool LcdOverdrive => L_Mechrevo.WpfP0.Services.WpfBackend.LcdOverdriveOn;
 
     internal async Task<bool> SetLcdOverdriveAsync(bool on)
     {
+        InvalidateBackendRefresh();
         if (_services != null)
         {
             return (await _services.Display.SetLcdOverdriveAsync(on)).Ok;
@@ -12784,7 +13492,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _dark = dark;
         AppTheme.Apply(_dark);
         ApplyDarkTitleBar(_dark);
-        UpdateTitleIcon();
         ApplyDockOpacity();
         ApplyButtonOpacity();
         _trayIcon?.SetTheme(_dark);
@@ -12814,7 +13521,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         _dark = !_dark;
         AppTheme.Apply(_dark);
         ApplyDarkTitleBar(_dark);
-        UpdateTitleIcon();
         ApplyDockOpacity();
         ApplyButtonOpacity();
         _trayIcon?.SetTheme(_dark);
@@ -13232,14 +13938,6 @@ internal (bool Enabled, (string Label, object? Tag)[] Options, int Selected) Wid
         Color baseColor = _dark ? Color.FromRgb(0x16, 0x1A, 0x20) : Colors.White;
         Application.Current.Resources["DockBrush"] =
             new SolidColorBrush(Color.FromArgb(alpha, baseColor.R, baseColor.G, baseColor.B));
-    }
-
-    private void UpdateTitleIcon()
-    {
-        if (TitleIconImage != null)
-        {
-            TitleIconImage.Opacity = _dark ? 1.0 : 0.88;
-        }
     }
 
     private void ApplyDarkTitleBar(bool dark)

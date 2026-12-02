@@ -229,7 +229,7 @@ internal sealed class QuickSwitchService : IQuickSwitchService
         }
         if (string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
         {
-            return MechrevoLite.Helpers.AudioEndpointMic.Available;
+            return MechrevoLite.Helpers.MicrophoneService.Available;
         }
         BackendProbe? probe = _backend.Probe;
         if (probe == null)
@@ -358,7 +358,8 @@ internal sealed class QuickSwitchService : IQuickSwitchService
                 || string.Equals(key, "bt", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(key, "touchpad", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(key, "touchpadtoggle", StringComparison.OrdinalIgnoreCase);
-            if (ok || forceOsd)
+            // 麦克风提示由 Core 的静音状态变更通知触发。
+            if ((ok || forceOsd) && !string.Equals(key, "micmute", StringComparison.OrdinalIgnoreCase))
             {
                 L_Mechrevo.WpfP0.OsdService.ShowQuickSwitch(key, on);
             }

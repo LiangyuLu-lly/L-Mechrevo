@@ -222,7 +222,7 @@ public static class BatteryControl
 				// 位对式方案没有这套门控/生效位，档位回读即结论 ⇒ 不做生效判定（否则会误报"无效"）。
 				if (!EcChargeLimitBitPair.InUse)
 				{
-					ChargeLimitEffectEvidence.Begin(appliedPercent);
+					if (!MechrevoLite.Hardware.EcChargeLimit.UpperOnly) { ChargeLimitEffectEvidence.Begin(appliedPercent); }
 				}
 			}
 			else
@@ -234,7 +234,7 @@ public static class BatteryControl
 					CommitChargeLimit(num);
 					if (!EcChargeLimitBitPair.InUse)
 					{
-						ChargeLimitEffectEvidence.Begin(num);
+						if (!MechrevoLite.Hardware.EcChargeLimit.UpperOnly) { ChargeLimitEffectEvidence.Begin(num); }
 					}
 				}
 				else if (refusedByFirmware)

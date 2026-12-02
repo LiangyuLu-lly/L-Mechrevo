@@ -482,7 +482,10 @@ public sealed class ModelRegistryData
 		{
 			throw new ModelRegistryDataException("machineManifests '" + id + "'.match must be an object");
 		}
-		ManifestMatch manifestMatch = new ManifestMatch(ReadOptionalStringArray(value, "platformCodes", id), ReadOptionalStringArray(value, "boardPrefixes", id), ReadOptionalStringArray(value, "modelKeywords", id));
+		ManifestMatch manifestMatch = new ManifestMatch(ReadOptionalStringArray(value, "platformCodes", id),
+			ReadOptionalStringArray(value, "boardPrefixes", id),
+			ReadOptionalStringArray(value, "modelKeywords", id),
+			ReadOptionalStringArray(value, "biosPrefixes", id));
 		if (manifestMatch.IsEmpty)
 		{
 			throw new ModelRegistryDataException("machineManifests '" + id + "'.match is empty");
@@ -513,12 +516,12 @@ public sealed class ModelRegistryData
 	}
 
 	/// <summary>按声明顺序匹配机型；命中返回该条声明（含合并后的通道），未命中返回 null（= 走各功能自己的实时探测）。</summary>
-	public MachineManifest MatchManifest(string board, string model, string platformCode, out string reason)
+	public MachineManifest MatchManifest(string board, string model, string platformCode, string bios, out string reason)
 	{
 		reason = null;
 		foreach (MachineManifest manifest in Manifests)
 		{
-			reason = manifest.Match.Hit(board, model, platformCode);
+			reason = manifest.Match.Hit(board, model, platformCode, bios);
 			if (reason != null)
 			{
 				return manifest;
@@ -527,9 +530,14 @@ public sealed class ModelRegistryData
 		return null;
 	}
 
+	public MachineManifest MatchManifest(string board, string model, string platformCode, out string reason)
+	{
+		return MatchManifest(board, model, platformCode, null, out reason);
+	}
+
 	public MachineManifest MatchManifest(string board, string model, string platformCode)
 	{
-		return MatchManifest(board, model, platformCode, out string _);
+		return MatchManifest(board, model, platformCode, null, out string _);
 	}
 
 	/// <summary>

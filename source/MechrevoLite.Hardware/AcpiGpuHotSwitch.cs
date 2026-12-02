@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Management;
+using System.Text;
 using System.Threading;
 
 namespace MechrevoLite.Hardware;
@@ -71,103 +74,439 @@ internal static class AcpiGpuHotSwitch
         return code is StatusOn or StatusOff;
     }
 
+    // 首次下发 + 一次补发；补发只补一次，避免把“失败”拖成“卡住”。
+    private const int MaxApplyAttempts = 2;
+    private const int ConfirmWindowSeconds = 6;
+    private static readonly object SwitchLock = new();
+    private static readonly string[] NvContainerServices =
+    {
+        "NVDisplay.ContainerLocalSystem",
+        "NVContainerLocalSystem",
+        "NVDisplay.ContainerUser",
+        "NVContainerUser"
+    };
+
     internal static bool TrySetIgpuOnly(bool on, bool stopDisplayContainer, out string detail)
+        => TrySetIgpuOnly(on, stopDisplayContainer, out detail, out _);
+
+    /// <summary>rolledBack：开启失败后已把独显拉回可用状态。</summary>
+    internal static bool TrySetIgpuOnly(bool on, bool stopDisplayContainer, out string detail, out bool rolledBack)
+    {
+        lock (SwitchLock)
+        {
+            return TrySetIgpuOnlyCore(on, stopDisplayContainer, out detail, out rolledBack);
+        }
+    }
+
+    private static bool TrySetIgpuOnlyCore(bool on, bool stopDisplayContainer, out string detail, out bool rolledBack)
     {
         detail = "";
-        if (!IsSupported)
+        rolledBack = false;
+        if (!CanUseLocalSilence)
         {
-            if (!FindNvidiaInstance(out string pnpInstance, out _))
-            {
-                detail = "ACPI 不支持且没有 NVIDIA PnP 设备";
-                return false;
-            }
-            if (on)
-            {
-                StopNvContainers(out _);
-                // PnP 禁用设备：Disable-PnpDevice 比 pnputil 更可靠；两项都做并回读确认。
-                bool ps = RunPnpPowerShell("Disable-PnpDevice", pnpInstance, out string psDetail);
-                if (!ps)
-                {
-                    RunPnp("/disable-device", pnpInstance, force: true, out _);
-                }
-                for (int i = 0; i < 24; i++)
-                {
-                    Thread.Sleep(500);
-                    if (FindNvidiaInstance(out _, out bool stillEnabled) && !stillEnabled)
-                    {
-                        Logger.WriteError("[pnp-gpu] 静默成功 · " + psDetail);
-                        detail = "PnP 静默独显成功 · " + psDetail;
-                        return true;
-                    }
-                }
-                detail = "PnP 禁用未确认 · " + psDetail;
-                Logger.WriteError("[pnp-gpu] 静默失败 · " + detail);
-                return false;
-            }
-            RunPnpPowerShell("Enable-PnpDevice", pnpInstance, out string enableDetail);
-            RestoreContainers(new[] { "NVDisplay.ContainerLocalSystem", "NVContainerLocalSystem" });
-            for (int i = 0; i < 24; i++)
-            {
-                Thread.Sleep(500);
-                if (FindNvidiaInstance(out _, out bool nowEnabled) && nowEnabled)
-                {
-                    Logger.WriteError("[pnp-gpu] 恢复成功 · " + enableDetail);
-                    detail = "PnP 独显已恢复 · " + enableDetail;
-                    return true;
-                }
-            }
-            detail = "PnP 恢复未确认 · " + enableDetail;
-            Logger.WriteError("[pnp-gpu] 恢复失败 · " + detail);
+            detail = "本机没有可用的独显静默通道";
             return false;
         }
-        string[] services = Array.Empty<string>();
-        if (on && stopDisplayContainer)
+        MarkRescuePending();
+        return on
+            ? SilentDgpu(stopDisplayContainer, out detail, out rolledBack)
+            : RestoreDgpu(out detail);
+    }
+
+    /// <summary>独显静默：停容器服务 → 禁用设备 → 等设备停下；未确认就补发一次，仍失败则回滚。</summary>
+    private static bool SilentDgpu(bool stopDisplayContainer, out string detail, out bool rolledBack)
+    {
+        rolledBack = false;
+        string stopDetail = "";
+        string[] services = stopDisplayContainer ? StopNvContainers(out stopDetail) : Array.Empty<string>();
+        detail = stopDetail;
+        bool silenced = false;
+        int applied = 0;
+        for (int attempt = 1; attempt <= MaxApplyAttempts && !silenced; attempt++)
         {
-            services = StopNvContainers(out string stopDetail);
-            detail = stopDetail;
+            if (attempt > 1)
+            {
+                // 半状态：设备仍可用 ⇒ 补发一次禁用，只补一次，避免把失败拖成卡住。
+                Logger.WriteError("[pnp-gpu] 静默未确认，补发一次禁用");
+            }
+            applied = attempt;
+            SilenceDgpuOnce(out string applyDetail);
+            silenced = WaitSilenceConfirmed(ConfirmWindowSeconds);
+            detail = applyDetail;
         }
-        if (!TryWriteRaw(on ? RawOn : RawOff))
+        if (!silenced)
         {
-            detail += " · ACPI 写入失败";
-            if (on) RestoreContainers(services);
+            // 静默没确认：设备和容器服务一起拉回，绝不留在半禁用。
+            RestoreContainers(services.Length > 0 ? services : NvContainerServices);
+            bool recovered = TryRescueDgpu(out string rescueDetail);
+            rolledBack = true;
+            detail = "独显静默未确认（共下发 " + applied + " 次） · " + detail + " · " + rescueDetail;
+            Logger.WriteError("[pnp-gpu] 静默失败，已保底回滚 recovered=" + recovered + " · " + detail);
             return false;
         }
-        bool expected = on;
-        bool confirmed = false;
-        for (int i = 0; i < 30; i++)
+        // 设备已停用；固件支持时再补一次断电，这只是附加效果，不参与判据。
+        if (IsSupported && TryWriteRaw(RawOn))
         {
-            Thread.Sleep(500);
-            if (TryGetState(out bool active, out _))
-            {
-                if (active == expected)
-                {
-                    confirmed = true;
-                    break;
-                }
-            }
-            if (i == 6 && on && !NvidiaPresent())
-            {
-                confirmed = true;
-                break;
-            }
+            Logger.WriteError("[pnp-gpu] 静默完成后补写断电");
         }
-        if (!on)
+        ClearRescuePending();
+        detail = "独显静默成功（第" + applied + "次下发确认）"
+            + (services.Length > 0 ? " · 已停容器" : "")
+            + (detail.Length > 0 ? " · " + detail : "");
+        Logger.WriteError("[pnp-gpu] " + detail);
+        return true;
+    }
+
+    /// <summary>恢复独显：先上电，再启用设备，最后起容器服务；未确认就补发一次，仍失败走保底。</summary>
+    private static bool RestoreDgpu(out string detail)
+    {
+        detail = "";
+        if (IsSupported)
         {
-            RestoreContainers(services.Length > 0 ? services : new[] { "NVDisplay.ContainerLocalSystem", "NVContainerLocalSystem" });
+            _ = TryWriteRaw(RawOff);
         }
-        if (confirmed)
+        bool restored = false;
+        int applied = 0;
+        for (int attempt = 1; attempt <= MaxApplyAttempts && !restored; attempt++)
         {
-            detail += on ? " · 核显省电已开启" : " · 独显已恢复";
+            applied = attempt;
+            if (attempt > 1)
+            {
+                ScanDevices(out _);
+                Logger.WriteError("[pnp-gpu] 恢复未确认，补发一次启用");
+            }
+            EnableDgpuOnce(out string applyDetail);
+            RestoreContainers(NvContainerServices);
+            restored = WaitDgpuUsable(ConfirmWindowSeconds);
+            detail = applyDetail;
+        }
+        if (restored)
+        {
+            ClearRescuePending();
+            detail = "独显已恢复（第" + applied + "次下发确认）"
+                + (detail.Length > 0 ? " · " + detail : "");
+            Logger.WriteError("[pnp-gpu] " + detail);
             return true;
         }
-        if (on)
+        bool rescued = TryRescueDgpu(out string rescueDetail);
+        detail = "独显恢复未确认（共下发 " + applied + " 次） · " + detail + " · " + rescueDetail;
+        Logger.WriteError("[pnp-gpu] 恢复失败，已保底拉回 rescued=" + rescued + " · " + detail);
+        return rescued;
+    }
+
+    /// <summary>对所有 NVIDIA 显示适配器实例发一次禁用（Disable-PnpDevice 优先，pnputil 兜底）。</summary>
+    private static void SilenceDgpuOnce(out string detail)
+    {
+        detail = "";
+        List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+        foreach ((string instanceId, bool enabled) in instances)
         {
-            // 兜底回滚：不能把机器留在半切换状态。
-            TryWriteRaw(RawOff);
-            RestoreContainers(new[] { "NVDisplay.ContainerLocalSystem", "NVContainerLocalSystem" });
-            detail += " · 未确认，已回滚独显";
+            if (!enabled)
+            {
+                continue;
+            }
+            if (!RunPnpPowerShell("Disable-PnpDevice", instanceId, out string psDetail))
+            {
+                RunPnp("/disable-device", instanceId, force: true, out psDetail);
+            }
+            detail = detail.Length == 0 ? psDetail : detail + "；" + psDetail;
+        }
+        if (detail.Length == 0)
+        {
+            detail = instances.Count == 0 ? "未发现可禁用的 NVIDIA 显示设备" : "独显当前已是停用状态";
+        }
+    }
+
+    /// <summary>对所有 NVIDIA 显示适配器实例发一次启用。</summary>
+    private static void EnableDgpuOnce(out string detail)
+    {
+        detail = "";
+        List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+        if (instances.Count == 0)
+        {
+            ScanDevices(out _);
+            Thread.Sleep(1500);
+            instances = FindNvidiaDisplayInstances();
+        }
+        foreach ((string instanceId, bool enabled) in instances)
+        {
+            if (enabled)
+            {
+                continue;
+            }
+            EnablePnpInstance(instanceId, out string enableDetail);
+            detail = detail.Length == 0 ? enableDetail : detail + "；" + enableDetail;
+        }
+        if (detail.Length == 0)
+        {
+            detail = instances.Count == 0 ? "未发现 NVIDIA 显示设备" : "独显当前已是启用状态";
+        }
+    }
+
+    private static bool WaitSilenceConfirmed(int seconds)
+    {
+        for (int i = 0; i < seconds * 2; i++)
+        {
+            Thread.Sleep(500);
+            if (IsDgpuSilenced())
+            {
+                return true;
+            }
+            if (i % 4 == 3)
+            {
+                ScanDevices(out _);
+            }
         }
         return false;
+    }
+
+    private static bool WaitDgpuUsable(int seconds)
+    {
+        for (int i = 0; i < seconds * 2; i++)
+        {
+            Thread.Sleep(500);
+            if (IsDgpuUsable())
+            {
+                return true;
+            }
+            if (i % 4 == 3)
+            {
+                ScanDevices(out _);
+            }
+        }
+        return false;
+    }
+
+    internal static bool IsDgpuSilenced()
+    {
+        List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+        return instances.Count == 0 || instances.All(static item => !item.Enabled);
+    }
+
+    private static bool IsDgpuUsable()
+    {
+        List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+        return instances.Count > 0 && instances.All(static item => item.Enabled);
+    }
+
+    private const string RescuePendingKey = "acpi_igpu_rescue_pending";
+
+    /// <summary>
+    /// 保底拉回：固件上电 → 重新扫描 → 启用所有 NVIDIA 显示设备 → 启动驱动服务 → 校验。
+    /// 万一固件只下电没有恢复、或设备节点被删/残留禁用，靠这套把独显拉回来；幂等，可随时重跑。
+    /// </summary>
+    internal static bool TryRescueDgpu(out string detail) => TryRescueDgpu(TimeSpan.FromSeconds(20), out detail);
+
+    internal static bool TryRescueDgpu(TimeSpan timeout, out string detail)
+    {
+        StringBuilder log = new();
+        try
+        {
+            // 第 1 步：固件上电（本来就在位时无害）
+            if (IsSupported)
+            {
+                log.Append(TryWriteRaw(RawOff) ? "上电指令已发送" : "上电指令写入失败");
+            }
+            else
+            {
+                log.Append("无 ACPI 通道，跳过上电");
+            }
+
+            // 第 2 步：让设备重新出现在枚举里（节点被删时必需）
+            ScanDevices(out _);
+            Thread.Sleep(1500);
+
+            // 第 3 步：启用所有 NVIDIA 显示适配器实例
+            List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+            if (instances.Count == 0)
+            {
+                ScanDevices(out _);
+                Thread.Sleep(2000);
+                instances = FindNvidiaDisplayInstances();
+            }
+            if (instances.Count == 0)
+            {
+                // 本机根本没有独显设备：不写待办标记，免得每次开机都白跑一遍。
+                detail = "保底拉回跳过 · 未发现 NVIDIA 显示设备";
+                Logger.WriteError("[pnp-gpu] " + detail);
+                return false;
+            }
+            int enabledCount = 0;
+            foreach ((string instanceId, bool enabled) in instances)
+            {
+                if (enabled)
+                {
+                    continue;
+                }
+                if (EnablePnpInstance(instanceId, out string enableDetail))
+                {
+                    enabledCount++;
+                }
+                log.Append(" · ").Append(enableDetail);
+            }
+            log.Append(" · 设备实例=").Append(instances.Count).Append(" 新启用=").Append(enabledCount);
+
+            // 第 4 步：启动 NVIDIA 容器服务（用户态驱动）
+            RestoreContainers(new[] { "NVDisplay.ContainerLocalSystem", "NVContainerLocalSystem" });
+
+            // 第 5 步：校验，未就绪时每 5 秒补一次重新扫描
+            bool ready = WaitDgpuReady(timeout);
+            detail = (ready ? "保底拉回成功" : "保底拉回未确认") + " · " + log.ToString().TrimStart(' ', '·');
+            if (ready)
+            {
+                ClearRescuePending();
+            }
+            else
+            {
+                MarkRescuePending();
+            }
+            Logger.WriteError("[pnp-gpu] " + detail);
+            return ready;
+        }
+        catch (Exception ex)
+        {
+            MarkRescuePending();
+            detail = "保底拉回异常 · " + ex.GetType().Name + " " + ex.Message;
+            Logger.WriteError("[pnp-gpu] " + detail);
+            return false;
+        }
+    }
+
+    private static bool WaitDgpuReady(TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        DateTime lastScan = DateTime.MinValue;
+        while (DateTime.UtcNow < deadline)
+        {
+            List<(string InstanceId, bool Enabled)> instances = FindNvidiaDisplayInstances();
+            if (instances.Count > 0 && instances.All(static item => item.Enabled))
+            {
+                return true;
+            }
+            if ((DateTime.UtcNow - lastScan).TotalSeconds >= 5)
+            {
+                ScanDevices(out _);
+                lastScan = DateTime.UtcNow;
+            }
+            Thread.Sleep(1000);
+        }
+        return false;
+    }
+
+    private static void MarkRescuePending()
+    {
+        try
+        {
+            MechrevoLite.AppConfig.Set(RescuePendingKey, 1);
+            MechrevoLite.AppConfig.Flush();
+        }
+        catch
+        {
+        }
+    }
+
+    private static void ClearRescuePending()
+    {
+        try
+        {
+            MechrevoLite.AppConfig.Remove(RescuePendingKey);
+            MechrevoLite.AppConfig.Flush();
+        }
+        catch
+        {
+        }
+    }
+
+    /// <summary>上次切换没收尾时，开机先跑一次保底拉回。</summary>
+    internal static bool TryRecoverPendingRescueOnStartup(out string detail)
+    {
+        detail = "";
+        try
+        {
+            if (MechrevoLite.AppConfig.Get(RescuePendingKey, 0) == 0)
+            {
+                return false;
+            }
+            Logger.WriteError("[pnp-gpu] 上次切换未完成收尾，开机执行保底拉回");
+            return TryRescueDgpu(out detail);
+        }
+        catch (Exception ex)
+        {
+            detail = ex.GetType().Name + " " + ex.Message;
+            return false;
+        }
+    }
+
+    private static bool ScanDevices(out string detail)
+    {
+        detail = "";
+        try
+        {
+            using Process p = Process.Start(new ProcessStartInfo("pnputil.exe", "/scan-devices")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            })!;
+            detail = (p.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd()).Trim();
+            p.WaitForExit(20000);
+            return p.ExitCode == 0;
+        }
+        catch (Exception ex)
+        {
+            detail = ex.GetType().Name + " " + ex.Message;
+            return false;
+        }
+    }
+
+    private static bool EnablePnpInstance(string instanceId, out string detail)
+    {
+        bool ps = RunPnpPowerShell("Enable-PnpDevice", instanceId, out string psDetail);
+        if (ps)
+        {
+            detail = psDetail;
+            return true;
+        }
+        bool pnp = RunPnp("/enable-device", instanceId, force: false, out string pnpDetail);
+        detail = pnp ? pnpDetail : psDetail + " · " + pnpDetail;
+        return pnp;
+    }
+
+    /// <summary>枚举所有 NVIDIA 显示适配器实例（含禁用状态）。</summary>
+    private static List<(string InstanceId, bool Enabled)> FindNvidiaDisplayInstances()
+    {
+        List<(string, bool)> result = new();
+        try
+        {
+            using ManagementObjectSearcher searcher = new(@"root\CIMV2",
+                "SELECT DeviceID,Status,PNPDeviceID,PNPClass,Service FROM Win32_PnPEntity");
+            foreach (ManagementObject item in searcher.Get())
+            {
+                string? id = item["DeviceID"]?.ToString();
+                string? pnp = item["PNPDeviceID"]?.ToString();
+                string? devClass = item["PNPClass"]?.ToString();
+                string? service = item["Service"]?.ToString();
+                if (string.IsNullOrWhiteSpace(id) || pnp == null
+                    || !pnp.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                bool isDisplay = string.Equals(devClass, "Display", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(service, "nvlddmkm", StringComparison.OrdinalIgnoreCase)
+                    || id.Contains("&CC_0300", StringComparison.OrdinalIgnoreCase)
+                    || id.Contains("&CC_0302", StringComparison.OrdinalIgnoreCase);
+                if (!isDisplay)
+                {
+                    continue;
+                }
+                result.Add((id, string.Equals(item["Status"]?.ToString(), "OK", StringComparison.OrdinalIgnoreCase)));
+            }
+        }
+        catch
+        {
+        }
+        return result;
     }
 
     /// <summary>强制开启前清理占用：只结束本会话、可安全结束的进程。</summary>
@@ -202,73 +541,6 @@ internal static class AcpiGpuHotSwitch
         return killed;
     }
 
-
-    private const string ForcedMarkerKey = "acpi_igpu_forced_silence";
-
-    /// <summary>强制静默成功后记录标记；异常退出后下次启动据此兜底恢复独显。</summary>
-    internal static void MarkForcedSilence()
-    {
-        try
-        {
-            MechrevoLite.AppConfig.Set(ForcedMarkerKey, 1);
-            MechrevoLite.AppConfig.Flush();
-        }
-        catch
-        {
-        }
-    }
-
-    internal static void ClearForcedSilence()
-    {
-        try
-        {
-            MechrevoLite.AppConfig.Remove(ForcedMarkerKey);
-            MechrevoLite.AppConfig.Flush();
-        }
-        catch
-        {
-        }
-    }
-
-    /// <summary>
-    /// 应用启动兜底：上次是“强制静默”且状态仍为 iGPU-only 时，恢复独显。
-    /// 正常用户主动开启的核显省电不在此自动撤销。
-    /// </summary>
-    internal static bool TryRecoverForcedSilenceOnStartup(out string detail)
-    {
-        detail = "";
-        try
-        {
-            if (MechrevoLite.AppConfig.Get(ForcedMarkerKey, 0) == 0)
-            {
-                return false;
-            }
-            if (!TryGetState(out bool active, out string stateDetail))
-            {
-                ClearForcedSilence();
-                detail = "无法读取 ACPI 状态，已清除强制静默标记：" + stateDetail;
-                return false;
-            }
-            if (!active)
-            {
-                ClearForcedSilence();
-                detail = "独显已是启用状态，清除标记";
-                return false;
-            }
-            bool ok = TrySetIgpuOnly(false, stopDisplayContainer: false, out string restoreDetail);
-            if (ok)
-            {
-                ClearForcedSilence();
-            }
-            detail = "启动兜底恢复独显 ⇒ " + ok + " · " + restoreDetail;
-            return ok;
-        }
-        catch (Exception ex)
-        {
-            detail = ex.GetType().Name + " " + ex.Message;
-            return false;
-        }
-    }
 
     private static bool TryReadRaw(ulong raw, out ulong value)
     {

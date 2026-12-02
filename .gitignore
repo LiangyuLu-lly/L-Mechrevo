@@ -38,6 +38,11 @@ tools/**/*.dll
 tools/**/*.ttf
 
 # ── 三、厂商载荷与大二进制（随包分发，但不属于源码）────────────────────
+# ⭐ 固件/BIOS 镜像留档：只在本机查证用，⛔ 不入库（32 MB 级二进制，且是厂商东西）。
+#    说明写在同目录 README.md（那个要入库），镜像本身忽略。
+tools/dev/firmware/*.bin
+tools/dev/firmware/*.rom
+tools/dev/firmware/*.fd
 # ⭐ GCU 五个变体 ≈ 67 MB；厂商服务端二进制 ≈ 14 MB/个
 installer-src/files/GCU/payload/
 lm_pkg_files/
@@ -197,3 +202,10 @@ docs/screenshots/
 local-only/
 # 仓库约定文件只在本机，不进 GitHub
 AGENTS.md
+
+# 本机查证材料（2026-11-29）：厂商源码/驱动二进制、固件镜像、临时探针输出，一律不入库
+tmp-vm-probe1.txt
+tools/dev/acpi-dump/
+docs/refs/InpOut32-1501/*
+!docs/refs/InpOut32-1501/LICENSE*
+!docs/refs/InpOut32-1501/license*

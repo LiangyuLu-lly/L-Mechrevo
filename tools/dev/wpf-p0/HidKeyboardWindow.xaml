@@ -148,6 +148,19 @@
                 <TextBlock x:Name="Extra3Text" Grid.Column="2" Text="0" TextAlignment="Right" VerticalAlignment="Center" />
             </Grid>
             <CheckBox x:Name="ExtraCheck" Content="{x:Static loc:WpfStrings.ExtraCheck_Content}" Style="{StaticResource HeaderSwitch}" Margin="0,0,0,8" />
+            <Border Height="1" Background="{DynamicResource TrackBrush}" Margin="0,10,0,10" />
+            <TextBlock Text="固件迎宾" FontWeight="Bold" />
+            <TextBlock Text="写入后完全关机再开机，由键盘自己播放，不需要软件运行。"
+                       Style="{DynamicResource MutedText}" TextWrapping="Wrap" Margin="0,4,0,8" />
+            <Grid Margin="0,0,0,8">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="90" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <TextBlock Text="七色" VerticalAlignment="Center" />
+                <StackPanel x:Name="WelcomeColorRow" Grid.Column="1" Orientation="Horizontal" />
+            </Grid>
+            <StackPanel x:Name="WelcomeActions" Orientation="Horizontal" Margin="0,0,0,8">
+                <Button Content="写入固件迎宾" Style="{StaticResource FlatButton}" Click="WelcomeWrite_Click" Margin="0,0,8,0" />
+                <Button Content="清除固件迎宾" Style="{StaticResource FlatButton}" Click="WelcomeClear_Click" />
+            </StackPanel>
             <TextBlock x:Name="StatusText" Style="{DynamicResource MutedText}" TextWrapping="Wrap" VerticalAlignment="Top" />
         </StackPanel>
         <Grid Grid.Row="5" Margin="0,10,0,0">

@@ -11,7 +11,8 @@ using MechrevoLite.Helpers;
 using Microsoft.Win32;
 
 using L_Mechrevo.WpfP0.Resources;
-using L_Mechrevo.WpfP0.Services;namespace L_Mechrevo.WpfP0;
+using L_Mechrevo.WpfP0.Services;
+namespace L_Mechrevo.WpfP0;
 
 public partial class SettingsWindow : Window
 {
@@ -19,6 +20,8 @@ public partial class SettingsWindow : Window
     private readonly PeripheralsService _peripheralsService = new();
     private bool _peripheralRefreshScheduled;
     private bool _syncing = true;
+    private bool _logoChannelSyncing;
+    private (string label, int value)[] _logoChannelOptions = Array.Empty<(string, int)>();
     private bool _overlaySyncing;
     private bool _sysSnapUiRefreshing;
     private bool _isolated;
@@ -28,10 +31,48 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         try
         {
-            if (WpfBackend.CpuLacksIgpuSilicon)
-            {
-                IgpuModeCard.Visibility = Visibility.Collapsed;
-            }
+			// 设置里这四张卡片都是同方模具内部的手动纠偏（检测可能不准时由用户指定）；
+			// 非同方模具本身按声明支持走，不需要纠偏 ⇒ 一律不出现。
+			// 声明表写死没有该通道的机型（Code 01、无界 X）连卡片都不出现：声明优先于纠偏。
+			bool tongfangMold = owner.IsTongfangFamilyForSettings;
+
+			if (!tongfangMold || WpfBackend.CpuLacksIgpuSilicon || !owner.GpuModeSwitchRowAvailable)
+			{
+				IgpuModeCard.Visibility = Visibility.Collapsed;
+			}
+
+			if (!tongfangMold)
+			{
+				KbdKindCard.Visibility = Visibility.Collapsed;
+			}
+
+			if (!tongfangMold || owner.LightbarDeclaredNone)
+			{
+				StripRowCard.Visibility = Visibility.Collapsed;
+			}
+
+			if (!tongfangMold || owner.LogoDeclaredNone)
+			{
+				LogoRowCard.Visibility = Visibility.Collapsed;
+				// 通道下拉与卡片同进同出：卡片都不该出现的机型，不该留一个选了也不下发的入口。
+				LogoChannelRow.Visibility = Visibility.Collapsed;
+				LogoChannelHint.Visibility = Visibility.Collapsed;
+			}
+
+			string kbdKind = (MechrevoLite.AppConfig.GetString("kbd_kind_override") ?? "auto").Trim().ToLowerInvariant();
+			foreach (ComboBoxItem item in KbdKindCombo.Items)
+			{
+				if (string.Equals(item.Tag as string, kbdKind, StringComparison.Ordinal))
+				{
+					KbdKindCombo.SelectedItem = item;
+					break;
+				}
+			}
+
+			if (KbdKindCombo.SelectedItem == null)
+			{
+				KbdKindCombo.SelectedIndex = 0;
+			}
         }
         catch
         {
@@ -42,6 +83,7 @@ public partial class SettingsWindow : Window
         Owner = owner;
         _owner.BackendReady += OwnerBackendReady;
         Closed += (_, _) => _owner.BackendReady -= OwnerBackendReady;
+        Closed += (_, _) => OverlayWindow.ItemMaskChanged -= OnOverlayItemMaskChanged;
         try
         {
             LoadState();
@@ -64,6 +106,20 @@ public partial class SettingsWindow : Window
       SchedulePeripheralBatteryRefresh();
   };
     }
+
+	private void KbdKindCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+	{
+		if (_syncing || !(KbdKindCombo.SelectedItem is ComboBoxItem item))
+		{
+			return;
+		}
+
+		string tag = item.Tag as string ?? "auto";
+		MechrevoLite.AppConfig.Set("kbd_kind_override", tag);
+		// 立刻重探一次，免得用户改完还得重启才生效。
+		try { WpfBackend.MarkEcKeyboardActive(); } catch { }
+		Status("键盘灯类型纠偏：" + item.Content);
+	}
 
     private void OwnerBackendReady()
     {
@@ -203,6 +259,10 @@ public partial class SettingsWindow : Window
             OverlayOpacitySlider.Value = opacity;
             OverlayOpacityText.Text = opacity + "%";
             OverlayLockCheck.IsChecked = _owner?.WideOverlayLocked == true;
+            LoadOverlayItems();
+            // 点悬浮窗会改显示项目，设置这里跟着同步勾选。
+            OverlayWindow.ItemMaskChanged -= OnOverlayItemMaskChanged;
+            OverlayWindow.ItemMaskChanged += OnOverlayItemMaskChanged;
             foreach (ComboBoxItem item in OverlayIntervalCombo.Items)
             {
                 if (item.Tag as string == interval.ToString())
@@ -270,6 +330,113 @@ public partial class SettingsWindow : Window
     private void OverlayMode_Changed(object sender, SelectionChangedEventArgs e)
     {
         ApplyOverlayValues();
+        // 选档位等于套用该档位的预设显示项目（自定义勾选留给单独的复选框）。
+        if (_overlaySyncing || _owner == null)
+        {
+            return;
+        }
+        // 档位只决定行内项目，电池开关保持用户当前勾选。
+        int mask = OverlayWindow.PresetFor(OverlayValues().Mode) | (SelectedItemMask() & OverlayWindow.ItemBattery);
+        MechrevoLite.AppConfig.Set("overlay_items", mask | OverlayWindow.ItemsMarker);
+        ApplyItemChecks(mask);
+        _owner.ApplyOverlayItems(mask);
+    }
+
+    private void LoadOverlayItems()
+    {
+        int mode = Math.Clamp(MechrevoLite.AppConfig.Get("overlay_wpf_mode", 1), 0, 2);
+        ApplyItemChecks(OverlayWindow.ResolveSavedItems(mode));
+    }
+
+    private void ApplyItemChecks(int mask)
+    {
+        _overlaySyncing = true;
+        try
+        {
+            OverlayItemCpuTemp.IsChecked = (mask & OverlayWindow.ItemCpuTemp) != 0;
+            OverlayItemCpuFreq.IsChecked = (mask & OverlayWindow.ItemCpuFreq) != 0;
+            OverlayItemCpuRpm.IsChecked = (mask & OverlayWindow.ItemCpuRpm) != 0;
+            OverlayItemCpuDuty.IsChecked = (mask & OverlayWindow.ItemCpuDuty) != 0;
+            OverlayItemCpuPower.IsChecked = (mask & OverlayWindow.ItemCpuPower) != 0;
+            OverlayItemCpuUsage.IsChecked = (mask & OverlayWindow.ItemCpuUsage) != 0;
+            OverlayItemCpuMemory.IsChecked = (mask & OverlayWindow.ItemCpuMemory) != 0;
+            OverlayItemGpuTemp.IsChecked = (mask & OverlayWindow.ItemGpuTemp) != 0;
+            OverlayItemGpuFreq.IsChecked = (mask & OverlayWindow.ItemGpuFreq) != 0;
+            OverlayItemGpuRpm.IsChecked = (mask & OverlayWindow.ItemGpuRpm) != 0;
+            OverlayItemGpuDuty.IsChecked = (mask & OverlayWindow.ItemGpuDuty) != 0;
+            OverlayItemGpuPower.IsChecked = (mask & OverlayWindow.ItemGpuPower) != 0;
+            OverlayItemGpuUsage.IsChecked = (mask & OverlayWindow.ItemGpuUsage) != 0;
+            OverlayItemGpuMemory.IsChecked = (mask & OverlayWindow.ItemGpuMemory) != 0;
+            OverlayItemBattery.IsChecked = (mask & OverlayWindow.ItemBattery) != 0;
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _overlaySyncing = false;
+        }
+    }
+
+    private int SelectedItemMask()
+    {
+        int mask = 0;
+        if (OverlayItemCpuTemp.IsChecked == true) mask |= OverlayWindow.ItemCpuTemp;
+        if (OverlayItemCpuFreq.IsChecked == true) mask |= OverlayWindow.ItemCpuFreq;
+        if (OverlayItemCpuRpm.IsChecked == true) mask |= OverlayWindow.ItemCpuRpm;
+        if (OverlayItemCpuDuty.IsChecked == true) mask |= OverlayWindow.ItemCpuDuty;
+        if (OverlayItemCpuPower.IsChecked == true) mask |= OverlayWindow.ItemCpuPower;
+        if (OverlayItemCpuUsage.IsChecked == true) mask |= OverlayWindow.ItemCpuUsage;
+        if (OverlayItemCpuMemory.IsChecked == true) mask |= OverlayWindow.ItemCpuMemory;
+        if (OverlayItemGpuTemp.IsChecked == true) mask |= OverlayWindow.ItemGpuTemp;
+        if (OverlayItemGpuFreq.IsChecked == true) mask |= OverlayWindow.ItemGpuFreq;
+        if (OverlayItemGpuRpm.IsChecked == true) mask |= OverlayWindow.ItemGpuRpm;
+        if (OverlayItemGpuDuty.IsChecked == true) mask |= OverlayWindow.ItemGpuDuty;
+        if (OverlayItemGpuPower.IsChecked == true) mask |= OverlayWindow.ItemGpuPower;
+        if (OverlayItemGpuUsage.IsChecked == true) mask |= OverlayWindow.ItemGpuUsage;
+        if (OverlayItemGpuMemory.IsChecked == true) mask |= OverlayWindow.ItemGpuMemory;
+        if (OverlayItemBattery.IsChecked == true) mask |= OverlayWindow.ItemBattery;
+        return mask;
+    }
+
+    private void OverlayItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_overlaySyncing)
+        {
+            return;
+        }
+        int mask = SelectedItemMask();
+        MechrevoLite.AppConfig.Set("overlay_items", mask | OverlayWindow.ItemsMarker);
+        _owner?.ApplyOverlayItems(mask);
+    }
+
+    /// <summary>悬浮窗那边点了切换：把勾选和档位一起拉回来，避免界面与实际显示不一致。</summary>
+    private void OnOverlayItemMaskChanged(int mask)
+    {
+        try
+        {
+            ApplyItemChecks(mask);
+            int preset = OverlayWindow.NearestPreset(mask);
+            _overlaySyncing = true;
+            try
+            {
+                foreach (ComboBoxItem item in OverlayModeCombo.Items)
+                {
+                    if (string.Equals(item.Tag as string, preset.ToString(), StringComparison.Ordinal))
+                    {
+                        OverlayModeCombo.SelectedItem = item;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                _overlaySyncing = false;
+            }
+        }
+        catch
+        {
+        }
     }
 
     private void OverlayOpacity_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -326,6 +493,7 @@ public partial class SettingsWindow : Window
         FhdRow.Visibility = _owner.SupportsFhd ? Visibility.Visible : Visibility.Collapsed;
         FhdButton.Content = _owner.FhdOn ? "UHD" : "FHD";
         AboutVersionText.Text = "L-Mechrevo " + L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseLabel;
+        CheckUpdatesCheck.IsChecked = MechrevoLite.Update.UpdateChecker.AutoCheckEnabled;
 
         string language = AppConfig.GetString("language") ?? "zh-CN";
         LanguageCombo.SelectedIndex = language.StartsWith("en", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
@@ -340,6 +508,7 @@ public partial class SettingsWindow : Window
         SetChoices(AppConfig.GetString("igpu_only_ui") ?? "auto", IgpuAutoButton, IgpuShowButton, IgpuHideButton);
         SetChoices(AppConfig.GetString("light_strip_ui") ?? "auto", StripAutoButton, StripShowButton, StripHideButton);
         SetChoices(AppConfig.GetString("light_logo_ui") ?? "auto", LogoAutoButton, LogoShowButton, LogoHideButton);
+        InitLogoChannelChoices();
 
         string? accentText = AppConfig.GetString("ui_accent_color");
         if (!string.IsNullOrWhiteSpace(accentText))
@@ -647,7 +816,7 @@ public partial class SettingsWindow : Window
             // 电源计划存的是 GUID，显示成中文名更好认；查不到就原样显示。
             try
             {
-                foreach (var plan in MechrevoLite.Hardware.WinPowerPlan.GetPlans())
+                foreach (var plan in WpfBackend.WinPowerPlanPlans())
                 {
                     if (string.Equals(plan.Guid, saved, StringComparison.OrdinalIgnoreCase))
                     {
@@ -852,7 +1021,7 @@ public partial class SettingsWindow : Window
             _syncing = false;
             return;
         }
-        if (!ecMode && !MechrevoLite.Hardware.MechrevoHw.IsGcuServiceInstalled)
+        if (!ecMode && !WpfBackend.IsGcuServiceInstalled)
         {
                 // 切到 GCU 模式但本机没装 GCU：先问清楚要不要导入，避免切过去连不上又退回 EC。
                 if (_owner != null)
@@ -1063,6 +1232,14 @@ public partial class SettingsWindow : Window
         Status(WpfStrings.LogLevelSaved);
     }
 
+    private void CheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        bool enabled = CheckUpdatesCheck.IsChecked == true;
+        AppConfig.Set("check_updates", enabled ? 1 : 0);
+        AppConfig.Flush();
+        Status(enabled ? WpfStrings.L("已启用启动时检查更新", "Startup update checks enabled") : WpfStrings.L("已关闭启动时检查更新", "Startup update checks disabled"));
+    }
+
     private void Startup_Click(object sender, RoutedEventArgs e)
     {
         bool on = StartupCheck.IsChecked == true;
@@ -1127,6 +1304,67 @@ public partial class SettingsWindow : Window
             _owner.ApplyUiVisibilityFromConfig();
             Status(WpfStrings.LogoRowPrefix + value);
         }
+    }
+
+    /// <summary>Logo 灯通道：0=自动（按声明与本地证据），2=A 面 EC，1=USB(HID)。</summary>
+    private void InitLogoChannelChoices()
+    {
+        LogoChannelTitle.Text = WpfStrings.L("Logo 灯通道", "Logo light channel");
+        int current = AppConfig.Get("logo_channel", 0);
+        if (current != 0 && current != 1 && current != 2)
+        {
+            // 3（试运行）这类只给排查用的值不该出现在常规配置里，读到时归零并写回。
+            current = 0;
+            AppConfig.Set("logo_channel", 0);
+            AppConfig.Flush();
+        }
+        (string label, int value)[] options = new (string, int)[]
+        {
+            (WpfStrings.L("自动（按机型声明）", "Auto (per declaration)"), 0),
+            (WpfStrings.L("EC（A 面 Logo）", "EC (lid logo)"), 2),
+            (WpfStrings.L("USB（HID Logo）", "USB (HID logo)"), 1)
+        };
+        _logoChannelOptions = options;
+        _logoChannelSyncing = true;
+        try
+        {
+            LogoChannelCombo.Items.Clear();
+            foreach ((string label, int value) in options)
+            {
+                LogoChannelCombo.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+            }
+            int index = Array.FindIndex(options, o => o.value == current);
+            LogoChannelCombo.SelectedIndex = index < 0 ? 0 : index;
+        }
+        finally
+        {
+            _logoChannelSyncing = false;
+        }
+        RefreshLogoChannelHint();
+    }
+
+    private void RefreshLogoChannelHint()
+    {
+        int current = AppConfig.Get("logo_channel", 0);
+        string hint = current switch
+        {
+            2 => WpfStrings.L("强制走 A 面 EC 通道（0x7AB/0x78C/0x7C5）。写入会与键盘背光共用提交位。", "Force EC channel (0x7AB/0x78C/0x7C5). Shares the commit bit with keyboard backlight."),
+            1 => WpfStrings.L("强制走 USB HID 通道（需要 USB 7001/7000 Logo）。", "Force USB HID channel (requires USB 7001/7000 logo)."),
+            _ => WpfStrings.L("按机型声明与本地证据自动判定；判定为不支持时本通道不发指令。", "Resolved from declaration and local evidence; no command is sent when unsupported.")
+        };
+        LogoChannelHint.Text = hint;
+    }
+
+    private void LogoChannel_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_logoChannelSyncing || LogoChannelCombo.SelectedItem is not ComboBoxItem item || item.Tag is not int value)
+        {
+            return;
+        }
+        AppConfig.Set("logo_channel", value);
+        AppConfig.Flush();
+        RefreshLogoChannelHint();
+        Status(WpfStrings.L("Logo 灯通道已改为 ", "Logo channel set to ") + (item.Content?.ToString() ?? value.ToString()));
     }
 
     private void RefreshBackgroundPathText()
@@ -1484,7 +1722,7 @@ public partial class SettingsWindow : Window
         }
         try
         {
-            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckGitHubAsync(force: true);
+            MechrevoLite.Update.UpdateInfo? info = await MechrevoLite.Update.UpdateChecker.CheckSourcesAsync(force: true);
             if (info == null)
             {
                 Status(WpfStrings.UpdateCheckNoResult);
@@ -1492,7 +1730,9 @@ public partial class SettingsWindow : Window
             }
             if (!info.UpdateAvailable)
             {
+                // 没有更新也打开窗口，显示服务器上最新版本的内容。
                 Status(WpfStrings.UpdateLatestPrefix + L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseVersion);
+                new UpdateWindow(info) { Owner = this }.ShowDialog();
                 return;
             }
             new UpdateWindow(info) { Owner = this }.ShowDialog();
@@ -1525,6 +1765,20 @@ public partial class SettingsWindow : Window
         Status(TraySensorTooltipCheck.IsChecked == true
             ? WpfStrings.TraySensorOn
             : WpfStrings.TraySensorOff);
+    }
+
+    private void OpenRepository_Click(object sender, RoutedEventArgs e) => OpenExternalUrl("https://github.com/LiangyuLu-lly/L-Mechrevo");
+
+    private void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Status(WpfStrings.LinkOpenFailedPrefix + ex.Message);
+        }
     }
 
     private void OpenFeedback_Click(object sender, RoutedEventArgs e)

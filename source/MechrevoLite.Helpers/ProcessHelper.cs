@@ -398,35 +398,47 @@ public static class ProcessHelper
 		}
 		process.Start();
 		Stopwatch stopwatch = Stopwatch.StartNew();
-		string text;
-		if (timeoutMs > 0)
+		if (timeoutMs <= 0) timeoutMs = 15_000;
+		if (!TryCollectOutput(process, timeoutMs, out string stdout, out _))
 		{
-			Task<string> task = process.StandardOutput.ReadToEndAsync();
-			if (!task.Wait(timeoutMs))
-			{
-				try
-				{
-					process.Kill(entireProcessTree: true);
-				}
-				catch
-				{
-				}
-				stopwatch.Stop();
-				Logger.WriteLine(name + " " + args);
-				Logger.WriteLine($"{stopwatch.ElapsedMilliseconds} ms: TIMEOUT after {timeoutMs} ms");
-				return string.Empty;
-			}
-			text = task.Result.Replace(Environment.NewLine, " ").Trim(' ');
+			Logger.WriteLine(name + " " + args + $" TIMEOUT after {timeoutMs} ms");
+			return string.Empty;
 		}
-		else
-		{
-			text = process.StandardOutput.ReadToEnd().Replace(Environment.NewLine, " ").Trim(' ');
-		}
-		stopwatch.Stop();
+		string text = stdout.Replace(Environment.NewLine, " ").Trim(' ');
 		Logger.WriteLine(name + " " + args);
 		Logger.WriteLine(stopwatch.ElapsedMilliseconds + " ms: " + text);
-		process.WaitForExit();
 		return text;
+	}
+
+	/// <summary>同时抽干输出管道，子进程退出和读到 EOF 共用同一个超时预算。</summary>
+	internal static bool TryCollectOutput(Process process, int timeoutMs, out string stdout, out string stderr)
+	{
+		stdout = stderr = string.Empty;
+		Stopwatch deadline = Stopwatch.StartNew();
+		using var cancel = new System.Threading.CancellationTokenSource();
+		Task<string> output = process.StandardOutput.ReadToEndAsync(cancel.Token);
+		Task<string> error = process.StartInfo.RedirectStandardError
+			? process.StandardError.ReadToEndAsync(cancel.Token) : Task.FromResult(string.Empty);
+		Task<string[]> drain = Task.WhenAll(output, error);
+		try
+		{
+			int Remaining() => (int)Math.Max(0, timeoutMs - deadline.ElapsedMilliseconds);
+			if (!process.WaitForExit(Remaining()) || !drain.Wait(Remaining()))
+			{
+				try { process.Kill(entireProcessTree: true); } catch { }
+				return false;
+			}
+			string[] result = drain.Result;
+			stdout = result[0];
+			stderr = result[1];
+			return true;
+		}
+		finally
+		{
+			cancel.Cancel();
+			_ = drain.ContinueWith(t => { _ = t.Exception; },
+				System.Threading.CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+		}
 	}
 
 	public static void SetPriority(ProcessPriorityClass priorityClass = ProcessPriorityClass.Normal)

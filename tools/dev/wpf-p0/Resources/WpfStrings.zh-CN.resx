@@ -145,16 +145,16 @@
     <value>温度 / GPU 动态加速</value>
   </data>
   <data name="CustomModeWindow_Text_10" xml:space="preserve">
-    <value>SMU 快速时间 (s)</value>
+    <value>fPPT 时间窗 (s)</value>
   </data>
   <data name="CustomModeWindow_Text_11" xml:space="preserve">
-    <value>SMU 慢速时间 (s)</value>
+    <value>sPPT 时间窗 (s)</value>
   </data>
   <data name="CustomModeWindow_Text_12" xml:space="preserve">
-    <value>SMU 慢速限制 (W)</value>
+    <value>sPPT</value>
   </data>
   <data name="CustomModeWindow_Text_13" xml:space="preserve">
-    <value>STAPM 时间窗 (s)</value>
+    <value>SPL 时间窗 (s)</value>
   </data>
   <data name="CustomModeWindow_Text_14" xml:space="preserve">
     <value>CPU 峰值功耗 fPPT (W)</value>

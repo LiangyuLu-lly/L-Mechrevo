@@ -35,6 +35,7 @@ internal static class MachineProbeReadOnly
                 + " nvidiaDgpu=" + nvidia
                 + " mulongFunctional=" + mulong
                 + " ecMode=" + (acpi ? "0x" + mode.ToString("X2") : "unreadable"));
+            BootTrace.Mark("机型探测");
         }
         catch (Exception ex)
         {

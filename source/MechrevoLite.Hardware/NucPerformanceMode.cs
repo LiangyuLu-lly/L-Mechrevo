@@ -80,6 +80,22 @@ public static class NucPerformanceMode
         _ => 1842     // Balanced
     };
 
+    internal static bool TryReadTurboPl1Pl2(out int pl1, out int pl2)
+    {
+        pl1 = pl2 = 0;
+        (int pl1Address, int pl2Address) = DefaultRegisters(1);
+        if (!AcpiDriverEc.TryReadByte(pl1Address, out byte rawPl1)
+            || !AcpiDriverEc.TryReadByte(pl2Address, out byte rawPl2))
+        {
+            return false;
+        }
+        pl1 = rawPl1;
+        pl2 = rawPl2;
+        return true;
+    }
+
+    internal static bool TryReadTurboPl4(out byte raw) => AcpiDriverEc.TryReadByte(Pl4DefaultRegister(1), out raw);
+
     private static (byte Pl1, byte Pl2) Fallback(int visualMode) => visualMode switch
     {
         1 => (65, 90),
