@@ -281,7 +281,6 @@ GCU 硬件服务尚未连接时，涉及硬件的命令会提示「GCU 硬件服
 - **[IYATT-yx/NullSignal](https://github.com/IYATT-yx/NullSignal)**：虚拟显示息屏方案参考。
 - **[JiaolongControl](https://github.com/GaoXanSheng/JiaolongControl)**：宝龙达接口事实参考（MIT）。
 
-完整版本、许可证文本和“哪些是派生代码、哪些只是协议参考”的说明，以发布包中的 `THIRD_PARTY_NOTICES.txt` 和 `LICENSES\` 为准。
 
 ## 许可与对应源码
 
