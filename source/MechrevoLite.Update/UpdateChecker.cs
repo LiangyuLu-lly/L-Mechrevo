@@ -337,34 +337,14 @@ internal static class UpdateChecker
 		}
 		long? size = chosenAsset?.Value<long?>("size");
 		string? chosenName = Clean(chosenAsset?.Value<string>("name"));
-		// NoGCU setup 发布时，GCU 厂商组件单独挂在 GitHub 的 gcu-service-unmodified
-		// Release（GCU.7z）；只在本次资产是 setup.exe 时把它带下去，由安装器解压安装。
-		string? externalGcuName = null;
-		string? externalGcuUrl = null;
-		long? externalGcuSize = null;
-		string? externalGcuSha256 = null;
-		if (chosenName != null && chosenName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-		{
-			JObject? gcuAsset = FindExternalGcuAsset(releases);
-			if (gcuAsset != null)
-			{
-				externalGcuName = Clean(gcuAsset.Value<string>("name"));
-				externalGcuUrl = Clean(gcuAsset.Value<string>("browser_download_url"));
-				externalGcuSize = gcuAsset.Value<long?>("size");
-				string? gcuDigest = Clean(gcuAsset.Value<string>("digest"));
-				if (gcuDigest != null && gcuDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-				{
-					externalGcuSha256 = gcuDigest.Substring(7);
-				}
-			}
-		}
+		// 安装包只带安装器本身：外置 GCU 组件不再随更新走，避免多拉几十兆并拖垮更新流程。
 		string? page = Clean(newest.Value<string>("html_url"));
 		string? notes = Clean(newest.Value<string>("body"));
 		string? date = Clean(newest.Value<string>("published_at"));
 		bool available = IsNewerGitHub(latest, currentVersion);
 		return new UpdateInfo(currentVersion, latest, "github", false, available, date, notes,
 			chosenName, size, sha256, downloadUrl, page, null,
-			externalGcuName, externalGcuUrl, externalGcuSize, externalGcuSha256,
+			null, null, null, null,
 			setupName, setupUrl, setupSize, setupSha);
 	}
 

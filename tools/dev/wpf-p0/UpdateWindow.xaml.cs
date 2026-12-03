@@ -119,8 +119,8 @@ public partial class UpdateWindow : Window
         {
             if (!MechrevoLite.Update.UpdateInstaller.IsDllUpdatePackage(target))
             {
-                // setup 包更新：先下载 NoGCU 安装器；如果更新源是 exe，再拉 GitHub 外置 GCU.7z，
-                // 放到 setup 同目录，让 NoGCU 安装器安装 GCU 组件。
+                // setup 包更新：只下载安装器本身。GCU 组件不再随之自动下载，
+                // 避免一路多拉几十兆、失败了还把整个更新卡住。
                 StatusText.Text = WpfStrings.L("正在下载安装包…", "Downloading installer...");
                 var setupProgress = new Progress<int>(p => StatusText.Text = WpfStrings.L("正在下载安装包 ", "Downloading installer ") + p + "%");
                 MechrevoLite.Update.DownloadResult setupResult = await MechrevoLite.Update.UpdateInstaller.DownloadAsync(target, setupProgress);
@@ -134,34 +134,6 @@ public partial class UpdateWindow : Window
                 {
                     StatusText.Text = verify.Reason;
                     return;
-                }
-                if (!string.IsNullOrWhiteSpace(_info.ExternalGcuUrl))
-                {
-                    StatusText.Text = WpfStrings.L("正在下载外置 GCU 包…", "Downloading external GCU package...");
-                    var gcuInfo = target with
-                    {
-                        FileName = string.IsNullOrWhiteSpace(_info.ExternalGcuName) ? "GCU.7z" : _info.ExternalGcuName,
-                        Size = _info.ExternalGcuSize,
-                        Sha256 = _info.ExternalGcuSha256,
-                        DownloadUrl = _info.ExternalGcuUrl
-                    };
-                    var gcuProgress = new Progress<int>(p => StatusText.Text = WpfStrings.L("正在下载外置 GCU 包 ", "Downloading external GCU package ") + p + "%");
-                    MechrevoLite.Update.DownloadResult gcuResult = await MechrevoLite.Update.UpdateInstaller.DownloadAsync(gcuInfo, gcuProgress);
-                    if (string.IsNullOrWhiteSpace(gcuResult.Path))
-                    {
-                        StatusText.Text = WpfStrings.L("外置 GCU 包下载失败：", "External GCU package download failed: ") + (gcuResult.Reason ?? WpfStrings.L("未知错误", "Unknown error"));
-                        return;
-                    }
-                    if (!MechrevoLite.Update.UpdateInstaller.VerifyExternalArchive(gcuResult.Path, target.ExternalGcuSha256, target.ExternalGcuSize, out string gcuVerifyReason))
-                    {
-                        StatusText.Text = gcuVerifyReason;
-                        return;
-                    }
-                    string setupDir = System.IO.Path.GetDirectoryName(setupResult.Path) ?? "";
-                    if (!string.IsNullOrWhiteSpace(setupDir))
-                    {
-                        System.IO.File.Copy(gcuResult.Path, System.IO.Path.Combine(setupDir, "GCU.7z"), overwrite: true);
-                    }
                 }
                 if (!MechrevoLite.Update.UpdateInstaller.StartInstaller(setupResult.Path))
                 {
