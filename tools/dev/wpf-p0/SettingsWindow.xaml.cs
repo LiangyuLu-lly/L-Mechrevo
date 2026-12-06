@@ -296,7 +296,7 @@ public partial class SettingsWindow : Window
     {
         bool locked = OverlayLockCheck.IsChecked == true;
         _owner?.SetOverlayLockedFromSettings(locked);
-        Status(locked ? "悬浮窗已锁定，可在托盘菜单或设置中解锁" : "悬浮窗已解锁");
+        Status(locked ? WpfStrings.SettingsWindow_OverlayLockedStatus : WpfStrings.SettingsWindow_OverlayUnlockedStatus);
     }
 
     private void OverlayReset_Click(object sender, RoutedEventArgs e)
@@ -398,7 +398,7 @@ public partial class SettingsWindow : Window
             ControlModeCombo.SelectedIndex = ecMode ? 1 : 0;
             if (ControlModeStatus != null)
             {
-                ControlModeStatus.Text = ecMode ? "当前：EC 控制模式" : "当前：GCU 模式";
+                ControlModeStatus.Text = ecMode ? WpfStrings.SettingsWindow_ControlModeCurrentEc : WpfStrings.SettingsWindow_ControlModeCurrentGcu;
             }
         }
         if (PerfOnBatteryCheck != null)
@@ -531,13 +531,13 @@ public partial class SettingsWindow : Window
     private void UpdateCustomButtonAppPath()
     {
         string path = AppConfig.GetString("perf_key_app") ?? "";
-        CustomButtonAppPath.Text = string.IsNullOrWhiteSpace(path) ? "未选择" : path;
+        CustomButtonAppPath.Text = string.IsNullOrWhiteSpace(path) ? WpfStrings.SettingsWindow_NotSelected : path;
         CustomButtonAppPath.ToolTip = string.IsNullOrWhiteSpace(path) ? null : path;
     }
 
     private void CustomButtonChooseApp_Click(object sender, RoutedEventArgs e)
     {
-        if (AppLauncherService.PickAndRemember("选择性能模式按键要启动的应用"))
+        if (AppLauncherService.PickAndRemember(WpfStrings.SettingsWindow_PickCustomButtonApp))
         {
             UpdateCustomButtonAppPath();
         }
@@ -625,7 +625,7 @@ public partial class SettingsWindow : Window
         {
             if (SysSnapStatus != null)
             {
-                SysSnapStatus.Text = "读取基准失败：" + ex.Message;
+                SysSnapStatus.Text = WpfStrings.SettingsWindow_SysSnapReadFailedPrefix + ex.Message;
             }
         }
     }
@@ -705,7 +705,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            SysSnapStatus.Text = "重新记录失败：" + ex.Message;
+            SysSnapStatus.Text = WpfStrings.SettingsWindow_SysSnapRecaptureFailedPrefix + ex.Message;
         }
     }
 
@@ -723,7 +723,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            SysSnapStatus.Text = "保存失败：" + ex.Message;
+            SysSnapStatus.Text = WpfStrings.SettingsWindow_SaveFailedPrefix + ex.Message;
         }
     }
 
@@ -733,11 +733,11 @@ public partial class SettingsWindow : Window
         {
             MechrevoLite.Mode.ModeSystemSnapshot.ClearBaseline();
             RefreshSysSnap();
-            SysSnapStatus.Text = "已清理基准记忆（自动恢复开关未变）。";
+            SysSnapStatus.Text = WpfStrings.SettingsWindow_SysSnapCleared;
         }
         catch (Exception ex)
         {
-            SysSnapStatus.Text = "清理失败：" + ex.Message;
+            SysSnapStatus.Text = WpfStrings.SettingsWindow_ClearFailedPrefix + ex.Message;
         }
     }
 
@@ -758,21 +758,21 @@ public partial class SettingsWindow : Window
         {
             if (GcuActionStatus != null)
             {
-                GcuActionStatus.Text = "正在导入…";
+                GcuActionStatus.Text = WpfStrings.SettingsWindow_GcuImporting;
             }
             using SettingsOwnerWindow owner = new(this);
             // 手动点「导入 GCU 包」：直接进选包流程，不再多弹一层确认。
             await GcuPackageImport.OfferAsync(owner, askConfirm: false);
             if (GcuActionStatus != null)
             {
-                GcuActionStatus.Text = "导入流程已结束：如提示安装成功，请把上方控制模式切到「GCU 模式」并重启程序。";
+                GcuActionStatus.Text = WpfStrings.SettingsWindow_GcuImportFinished;
             }
         }
         catch (Exception ex)
         {
             if (GcuActionStatus != null)
             {
-                GcuActionStatus.Text = "导入 GCU 失败：" + ex.Message;
+                GcuActionStatus.Text = WpfStrings.SettingsWindow_GcuImportFailedPrefix + ex.Message;
             }
         }
         finally
@@ -800,14 +800,14 @@ public partial class SettingsWindow : Window
             }
             if (result.Ok)
             {
-                Status("GCU 已移除，建议切到「EC 控制模式」后重启程序");
+                Status(WpfStrings.SettingsWindow_GcuRemovedStatus);
             }
         }
         catch (Exception ex)
         {
             if (GcuActionStatus != null)
             {
-                GcuActionStatus.Text = "移除 GCU 失败：" + ex.Message;
+                GcuActionStatus.Text = WpfStrings.SettingsWindow_GcuRemoveFailedPrefix + ex.Message;
             }
         }
         finally
@@ -844,8 +844,8 @@ public partial class SettingsWindow : Window
         }
         bool ecMode = (ControlModeCombo.SelectedItem as ComboBoxItem)?.Tag as string == "ec";
         if (ecMode && MessageBox.Show(this,
-                "切换到 EC 控制模式会停止 GCUBridge 和 GCUService，之后由本地 EC 接管。\n\n继续？",
-                "控制模式", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                WpfStrings.SettingsWindow_SwitchToEcConfirm,
+                WpfStrings.SettingsWindow_ControlModeTitle, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         {
             _syncing = true;
             ControlModeCombo.SelectedIndex = 0;
@@ -865,7 +865,7 @@ public partial class SettingsWindow : Window
                         _syncing = true;
                         ControlModeCombo.SelectedIndex = 1;
                         _syncing = false;
-                        Status("本机没有 GCU 服务，先按 EC 控制模式运行。装好 GCU 后可再切回 GCU 模式。");
+                        Status(WpfStrings.SettingsWindow_NoGcuStayEc);
                         return;
                 }
         }
@@ -873,13 +873,13 @@ public partial class SettingsWindow : Window
         Status(result.Detail);
         if (ControlModeStatus != null)
         {
-            ControlModeStatus.Text = ecMode ? "当前：EC 控制模式" : "当前：GCU 模式";
+            ControlModeStatus.Text = ecMode ? WpfStrings.SettingsWindow_ControlModeCurrentEc : WpfStrings.SettingsWindow_ControlModeCurrentGcu;
         }
         if (result.Ok)
         {
             // 控制模式改变后必须重建后端路由；直接自动重启，避免用户忘记重启后
             // 仍用旧后端操作 EC/GCU。
-            Status("控制模式已切换，正在自动重启…");
+            Status(WpfStrings.SettingsWindow_ControlModeSwitchedRestarting);
             RestartApplicationForControlMode();
         }
         else
@@ -1307,12 +1307,12 @@ public partial class SettingsWindow : Window
             if (status.GcuServicesDisabled)
             {
                 OfficialStatus.Text += ecMode
-                    ? " · EC 模式：GCU 服务已停用（开机不自启）"
-                    : " · GCU 模式：GCU 服务尚未恢复（点「取消隔离」恢复）";
+                    ? WpfStrings.SettingsWindow_IsolationEcDisabled
+                    : WpfStrings.SettingsWindow_IsolationGcuNotRestored;
             }
             else if (!ecMode)
             {
-                OfficialStatus.Text += " · GCU 模式：GCU 服务保留";
+                OfficialStatus.Text += WpfStrings.SettingsWindow_IsolationGcuKept;
             }
         }
     }

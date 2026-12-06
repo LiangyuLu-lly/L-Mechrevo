@@ -226,7 +226,7 @@
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Slider x:Name="MicaTintSlider" Width="150" Style="{DynamicResource RoundSlider}" Minimum="0" Maximum="100" Value="100"
                                         VerticalAlignment="Center" ValueChanged="MicaTint_Changed"
-                                        ToolTip="云母强度：100 = 云母最强，0 = 完全不透明" />
+                                        ToolTip="{x:Static loc:WpfStrings.SettingsWindow_MicaTintToolTip}" />
                                 <TextBlock x:Name="MicaTintText" Text="100%" Width="40" TextAlignment="Right" VerticalAlignment="Center" />
                             </StackPanel>
                         </Grid>
@@ -259,7 +259,7 @@
 
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="迷你窗背景" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_MiniWindowBg}" Style="{StaticResource CardTitle}" />
                         <Grid Margin="0,8,0,0">
                             <TextBlock Text="{x:Static loc:WpfStrings.BackgroundToggle_Content}" VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -298,7 +298,7 @@
 
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="宽屏背景" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_WideWindowBg}" Style="{StaticResource CardTitle}" />
                         <Grid Margin="0,8,0,0">
                             <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text_30}" VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -317,7 +317,7 @@
                             </StackPanel>
                         </Grid>
                         <Grid Margin="0,6,0,0">
-                            <TextBlock Text="宽屏背景模糊" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_WideBgBlur}" VerticalAlignment="Center" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                                 <Slider x:Name="WideBackgroundBlurSlider" Width="150" Style="{DynamicResource RoundSlider}" Minimum="0" Maximum="40" Value="12"
                                         VerticalAlignment="Center" ValueChanged="WideBackgroundBlur_Changed" />
@@ -329,23 +329,23 @@
 
                 <Border x:Name="ControlModeCard" Style="{StaticResource Card}">
                     <StackPanel>
-                        <TextBlock Text="控制模式" Style="{StaticResource CardTitle}" />
-                        <TextBlock Text="GCU 模式使用 GCUBridge/GCUService；EC 控制模式会停止 GCU 服务并改走本地 EC" Style="{StaticResource Hint}" />
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_ControlModeTitle}" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_ControlModeHint}" Style="{StaticResource Hint}" />
                         <ComboBox x:Name="ControlModeCombo" Width="180" HorizontalAlignment="Left" Margin="0,8,0,0"
                                   Style="{DynamicResource RoundCombo}" SelectionChanged="ControlMode_Changed">
-                            <ComboBoxItem Content="GCU 模式" Tag="gcu" />
-                            <ComboBoxItem Content="EC 控制模式" Tag="ec" />
+                            <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_ControlModeGcu}" Tag="gcu" />
+                            <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_ControlModeEc}" Tag="ec" />
                         </ComboBox>
                         <TextBlock x:Name="ControlModeStatus" Style="{StaticResource Hint}" Margin="0,6,0,0" />
                         <!-- 导入 / 移除 GCU 只对同方模具开放；宝龙达不是同方模具，不显示这些选项。 -->
                         <StackPanel x:Name="GcuPackagePanel" Orientation="Horizontal" Margin="0,10,0,0" Visibility="Collapsed">
-                            <Button x:Name="ImportGcuButton" Content="导入 GCU 包…" Style="{StaticResource FlatButton}"
+                            <Button x:Name="ImportGcuButton" Content="{x:Static loc:WpfStrings.SettingsWindow_ImportGcu}" Style="{StaticResource FlatButton}"
                                     Click="ImportGcu_Click" Margin="0,0,12,0" />
-                            <Button x:Name="RemoveGcuButton" Content="移除 GCU" Style="{StaticResource FlatButton}"
+                            <Button x:Name="RemoveGcuButton" Content="{x:Static loc:WpfStrings.SettingsWindow_RemoveGcu}" Style="{StaticResource FlatButton}"
                                     Click="RemoveGcu_Click" />
                         </StackPanel>
                         <TextBlock x:Name="GcuActionStatus" Style="{StaticResource Hint}" Margin="0,6,0,0" TextWrapping="Wrap" />
-                        <CheckBox x:Name="PerfOnBatteryCheck" Content="允许离电使用狂暴/自定义模式"
+                        <CheckBox x:Name="PerfOnBatteryCheck" Content="{x:Static loc:WpfStrings.SettingsWindow_PerfOnBattery}"
                                   Style="{DynamicResource HeaderSwitch}" Margin="0,8,0,0" Click="PerfOnBattery_Click" />
                         <!-- 文案在代码里按语言取（英文模式不能留中文）。 -->
                         <CheckBox x:Name="CustomTileJumpCheck"
@@ -357,37 +357,37 @@
                     <StackPanel>
                         <TextBlock x:Name="SysSnapTitle" Style="{StaticResource CardTitle}" />
                         <TextBlock x:Name="SysSnapHint" Style="{StaticResource Hint}" TextWrapping="Wrap" />
-                        <CheckBox x:Name="SysSnapEnableCheck" Content="自动恢复基准" Style="{StaticResource SwitchBox}"
+                        <CheckBox x:Name="SysSnapEnableCheck" Content="{x:Static loc:WpfStrings.SettingsWindow_SysSnapEnable}" Style="{StaticResource SwitchBox}"
                                   Margin="0,8,0,0" Checked="SysSnapEnable_Changed" Unchecked="SysSnapEnable_Changed" />
                         <Grid Margin="0,8,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="电源计划" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_SysSnapPowerPlan}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SysSnapPlanText" Grid.Column="1" Style="{StaticResource Hint}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
                         </Grid>
                         <Grid Margin="0,4,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="Windows 电源模式" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_SysSnapPowerOverlay}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SysSnapOverlayText" Grid.Column="1" Style="{StaticResource Hint}" />
                         </Grid>
                         <Grid Margin="0,4,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="CPU 睿频模式" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_SysSnapCpuBoost}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SysSnapBoostText" Grid.Column="1" Style="{StaticResource Hint}" />
                         </Grid>
                         <Grid Margin="0,4,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="屏幕刷新率" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_SysSnapRefreshHz}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SysSnapHzText" Grid.Column="1" Style="{StaticResource Hint}" />
                         </Grid>
                         <Grid Margin="0,4,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="处理器最大频率" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_SysSnapMaxFreq}" VerticalAlignment="Center" />
                             <TextBlock x:Name="SysSnapFreqText" Grid.Column="1" Style="{StaticResource Hint}" />
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                            <Button x:Name="SysSnapRecaptureButton" Content="以当前系统状态重新记录" Style="{StaticResource FlatButton}"
+                            <Button x:Name="SysSnapRecaptureButton" Content="{x:Static loc:WpfStrings.SettingsWindow_SysSnapRecapture}" Style="{StaticResource FlatButton}"
                                     Click="SysSnapRecapture_Click" Margin="0,0,12,0" />
-                            <Button x:Name="SysSnapClearButton" Content="清理基准记忆" Style="{StaticResource FlatButton}"
+                            <Button x:Name="SysSnapClearButton" Content="{x:Static loc:WpfStrings.SettingsWindow_SysSnapClear}" Style="{StaticResource FlatButton}"
                                     Click="SysSnapClear_Click" />
                         </StackPanel>
                         <TextBlock x:Name="SysSnapStatus" Style="{StaticResource Hint}" Margin="0,6,0,0" TextWrapping="Wrap" />
@@ -396,31 +396,31 @@
 
                 <Border x:Name="CustomButtonCard" Style="{StaticResource Card}" Visibility="Collapsed">
                     <StackPanel>
-                        <TextBlock Text="性能模式按键" Style="{StaticResource CardTitle}" />
-                        <TextBlock Text="自定义电脑实体性能模式按键：可改绑快捷开关或轮换自定义配置；仅在 EC 控制模式下生效。"
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonTitle}" Style="{StaticResource CardTitle}" />
+                        <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonHint}"
                                    Style="{StaticResource Hint}" TextWrapping="Wrap" />
                         <Grid Margin="0,8,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="按钮功能" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonAction}" VerticalAlignment="Center" />
                             <ComboBox x:Name="CustomButtonActionCombo" Grid.Column="1" Style="{DynamicResource RoundCombo}"
                                       SelectionChanged="CustomButtonAction_Changed">
-                                <ComboBoxItem Content="默认：切换性能模式" Tag="mode" />
-                                <ComboBoxItem Content="快捷开关" Tag="quick" />
-                                <ComboBoxItem Content="启动应用" Tag="app" />
-                                <ComboBoxItem Content="轮换自定义配置" Tag="cycle" />
+                                <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonMode}" Tag="mode" />
+                                <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonQuick}" Tag="quick" />
+                                <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonApp}" Tag="app" />
+                                <ComboBoxItem Content="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonCycle}" Tag="cycle" />
                             </ComboBox>
                         </Grid>
                         <Grid x:Name="CustomButtonQuickRow" Margin="0,6,0,0" Visibility="Collapsed">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="快捷开关" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonQuick}" VerticalAlignment="Center" />
                             <ComboBox x:Name="CustomButtonQuickCombo" Grid.Column="1" Style="{DynamicResource RoundCombo}"
                                       SelectionChanged="CustomButtonQuick_Changed" />
                         </Grid>
                         <Grid x:Name="CustomButtonAppRow" Margin="0,6,0,0" Visibility="Collapsed">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="150" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                            <TextBlock Text="启动应用" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_CustomButtonApp}" VerticalAlignment="Center" />
                             <TextBlock x:Name="CustomButtonAppPath" Grid.Column="1" Style="{StaticResource Hint}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                            <Button Grid.Column="2" Content="选择…" Style="{StaticResource FlatButton}" Margin="8,0,0,0"
+                            <Button Grid.Column="2" Content="{x:Static loc:WpfStrings.SettingsWindow_ChooseEllipsis}" Style="{StaticResource FlatButton}" Margin="8,0,0,0"
                                     Click="CustomButtonChooseApp_Click" />
                         </Grid>
                     </StackPanel>
@@ -621,7 +621,7 @@
                             </ComboBox>
                         </Grid>
                         <Grid Margin="0,8,0,0">
-                            <TextBlock Text="锁定悬浮窗（鼠标穿透）" VerticalAlignment="Center" />
+                            <TextBlock Text="{x:Static loc:WpfStrings.OverlayLockHint}" VerticalAlignment="Center" />
                             <CheckBox x:Name="OverlayLockCheck" Style="{DynamicResource HeaderSwitch}"
                                       HorizontalAlignment="Right" VerticalAlignment="Center"
                                       Click="OverlayLock_Click" />

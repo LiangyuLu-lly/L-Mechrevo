@@ -4315,6 +4315,12 @@ It applies the selected ICC via Windows color management (not via GCU); turning 
     
   
   </data>
+<data name="BatteryLimitDischargeAutoRestored" xml:space="preserve">
+    <value>⚠️ Battery still discharging on AC (below stop-charge threshold); restored default charging</value>
+  </data>
+<data name="BatteryLimitDischargeRestoreFailed" xml:space="preserve">
+    <value>⛔ Battery still discharging on AC, and failed to restore default charging (see log)</value>
+  </data>
 <data name="BatteryLimitEnableFailed" xml:space="preserve">
     
     
@@ -5708,6 +5714,12 @@ Restart L-Mechrevo now to apply them (until then the running instance may overwr
     <value>Colors</value>
   </data>
 
+  <data name="SmuStapmLimitLabel" xml:space="preserve">
+    <value>STAPM Power Limit (W)</value>
+  </data>
+  <data name="SmuFastLimitLabel" xml:space="preserve">
+    <value>Fast Power Limit (W)</value>
+  </data>
   <data name="SmuSlowLimitLabel" xml:space="preserve">
     <value>Slow Power Limit (W)</value>
   </data>
@@ -5795,5 +5807,82 @@ Choose No to stay in GCU mode showing "GCU not connected"; connection will not b
   </data>
   <data name="ThemeContentTransparent" xml:space="preserve">
     <value>Translucent controls (experimental)</value>
+  </data>
+  <data name="GcuRemoveTitle" xml:space="preserve">
+    <value>Remove GCU</value>
+  </data>
+  <data name="GcuRemoveConfirmFormat" xml:space="preserve">
+    <value>This will stop and delete the services under this app's GCU folder (GCUBridge / GCUService), then delete the GCU folder:
+{0}
+{1}
+
+Only services and processes whose executables are inside this app's folder will be touched; GCU installations elsewhere are unaffected.
+Unaffected: official control center, UWACPIDriver, custom fan curves, and lighting settings.
+After removal, fan / power / lighting will use the local EC (restart required).
+
+Continue removal?</value>
+  </data>
+  <data name="GcuRemoveCancelled" xml:space="preserve">
+    <value>Cancelled</value>
+  </data>
+  <data name="GcuRemoveSuccess" xml:space="preserve">
+    <value>GCU has been removed.</value>
+  </data>
+  <data name="GcuRemovePartial" xml:space="preserve">
+    <value>GCU was not completely removed:</value>
+  </data>
+  <data name="GcuRemovePartialHint" xml:space="preserve">
+    <value>You can switch to "EC control mode" first, or retry later.</value>
+  </data>
+  <data name="GcuRemoveServiceOurs" xml:space="preserve">
+    <value>Service {0} belongs to this app ({1})</value>
+  </data>
+  <data name="GcuRemoveServiceForeign" xml:space="preserve">
+    <value>Skipped service {0}: points to {1}, not installed by this app</value>
+  </data>
+  <data name="GcuRemoveServiceUnknown" xml:space="preserve">
+    <value>Cannot query status of service {0} -> skipping deletion (to avoid removing another GCU)</value>
+  </data>
+  <data name="GcuRemoveStopUnconfirmed" xml:space="preserve">
+    <value>{0} stop unconfirmed; continuing with process termination</value>
+  </data>
+  <data name="GcuRemoveDeleteFailed" xml:space="preserve">
+    <value>Failed to delete {0} (administrator privileges required or in use)</value>
+  </data>
+  <data name="GcuRemoveStillExists" xml:space="preserve">
+    <value>{0} still exists after deletion</value>
+  </data>
+  <data name="GcuRemoveDirDeleted" xml:space="preserve">
+    <value>Deleted {0}</value>
+  </data>
+  <data name="GcuRemoveDirDeleteFailed" xml:space="preserve">
+    <value>Failed to delete {0}: {1}</value>
+  </data>
+  <data name="GcuRemoveProcessesExited" xml:space="preserve">
+    <value>App GCU processes have exited</value>
+  </data>
+  <data name="GcuRemoveProcessesTimeout" xml:space="preserve">
+    <value>App GCU processes still running after {0}s; terminating processes</value>
+  </data>
+  <data name="GcuRemoveProcessForeign" xml:space="preserve">
+    <value>Skipped process {0} ({1}): not in this app's GCU folder</value>
+  </data>
+  <data name="GcuRemoveProcessKilled" xml:space="preserve">
+    <value>Terminated process {0} ({1})</value>
+  </data>
+  <data name="GcuRemoveProcessExitTimeout" xml:space="preserve">
+    <value>Process {0} ({1}) did not exit within 5s</value>
+  </data>
+  <data name="GcuRemoveProcessKillFailed" xml:space="preserve">
+    <value>Failed to terminate process {0}: {1}</value>
+  </data>
+  <data name="GcuRemoveScStartFailed" xml:space="preserve">
+    <value>sc {0}: failed to start process</value>
+  </data>
+  <data name="GcuRemoveScTimeout" xml:space="preserve">
+    <value>sc {0} timed out</value>
+  </data>
+  <data name="GcuRemoveScException" xml:space="preserve">
+    <value>sc {0} exception: {1}</value>
   </data>
 </root>

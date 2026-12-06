@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using MechrevoLite.Properties;
 
 namespace MechrevoLite;
 
@@ -26,30 +27,26 @@ internal static class GcuPackageRemoval
 	{
 		string root = GcuRoot();
 		DialogResult answer = MessageBox.Show(owner,
-			"将停止并删除本程序 GCU 目录下的服务（GCUBridge / GCUService），再删除 GCU 本体目录：" + Environment.NewLine +
-			Path.Combine(root, "AiStoneService") + Environment.NewLine +
-			Path.Combine(root, "UniwillService") + Environment.NewLine + Environment.NewLine +
-			"只处理可执行文件在本程序目录内的同名服务与进程，其它位置的 GCU 不受影响。" + Environment.NewLine +
-			"不受影响：官方控制台、UWACPIDriver 驱动、自定义风扇曲线与灯效设置。" + Environment.NewLine +
-			"移除后风扇 / 功耗 / 灯光改走本地 EC，需要重启程序生效。" + Environment.NewLine + Environment.NewLine +
-			"继续移除？",
-			"移除 GCU", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+			string.Format(Strings.GcuRemoveConfirmFormat,
+				Path.Combine(root, "AiStoneService"),
+				Path.Combine(root, "UniwillService")),
+			Strings.GcuRemoveTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
 		if (answer != DialogResult.Yes)
 		{
-			return (false, "已取消");
+			return (false, Strings.GcuRemoveCancelled);
 		}
 		(bool Ok, string Detail) result = await Task.Run(RemoveCore);
 		Logger.WriteError("[gcu-remove] " + result.Detail.Replace(Environment.NewLine, " | "));
 		if (result.Ok)
 		{
-			MessageBox.Show(owner, "GCU 已移除。" + Environment.NewLine + Environment.NewLine + result.Detail,
-				"移除 GCU", MessageBoxButtons.OK, MessageBoxIcon.Information);
+			MessageBox.Show(owner, Strings.GcuRemoveSuccess + Environment.NewLine + Environment.NewLine + result.Detail,
+				Strings.GcuRemoveTitle, MessageBoxButtons.OK, MessageBoxIcon.Information);
 		}
 		else
 		{
-			MessageBox.Show(owner, "GCU 未完全移除：" + Environment.NewLine + Environment.NewLine + result.Detail
-				+ Environment.NewLine + Environment.NewLine + "可先切到「EC 控制模式」，或稍后重试。",
-				"移除 GCU", MessageBoxButtons.OK, MessageBoxIcon.Error);
+			MessageBox.Show(owner, Strings.GcuRemovePartial + Environment.NewLine + Environment.NewLine + result.Detail
+				+ Environment.NewLine + Environment.NewLine + Strings.GcuRemovePartialHint,
+				Strings.GcuRemoveTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
 		}
 		return result;
 	}
@@ -79,14 +76,14 @@ internal static class GcuPackageRemoval
 			{
 			case ServiceProbe.Ours:
 				ours.Add(name);
-				log.AppendLine("服务 " + name + " 属于本程序（" + imagePath + "）");
+				log.AppendLine(string.Format(Strings.GcuRemoveServiceOurs, name, imagePath));
 				break;
 			case ServiceProbe.Foreign:
-				log.AppendLine("跳过服务 " + name + "：指向 " + imagePath + "，不是本程序安装的");
+				log.AppendLine(string.Format(Strings.GcuRemoveServiceForeign, name, imagePath));
 				break;
 			case ServiceProbe.Unknown:
 				ok = false;
-				log.AppendLine("服务 " + name + " 状态查不出来 ⇒ 不做删除（避免误删别的 GCU）");
+				log.AppendLine(string.Format(Strings.GcuRemoveServiceUnknown, name));
 				break;
 			}
 		}
@@ -94,7 +91,7 @@ internal static class GcuPackageRemoval
 		{
 			if (!RunSc("stop " + name, log))
 			{
-				log.AppendLine(name + " 停止未确认，继续按进程处理");
+				log.AppendLine(string.Format(Strings.GcuRemoveStopUnconfirmed, name));
 			}
 		}
 		WaitStopped(20000, root, log);
@@ -108,12 +105,12 @@ internal static class GcuPackageRemoval
 			if (!RunSc("delete " + name, log))
 			{
 				ok = false;
-				log.AppendLine(name + " 删除失败（需要管理员权限，或被系统占用）");
+				log.AppendLine(string.Format(Strings.GcuRemoveDeleteFailed, name));
 			}
 			else if (ProbeService(name, root, out _) == ServiceProbe.Ours)
 			{
 				ok = false;
-				log.AppendLine(name + " 删除后仍然存在");
+				log.AppendLine(string.Format(Strings.GcuRemoveStillExists, name));
 			}
 		}
 		foreach (string dir in new[] { Path.Combine(root, "AiStoneService"), Path.Combine(root, "UniwillService") })
@@ -125,12 +122,12 @@ internal static class GcuPackageRemoval
 			try
 			{
 				Directory.Delete(dir, recursive: true);
-				log.AppendLine("已删除 " + dir);
+				log.AppendLine(string.Format(Strings.GcuRemoveDirDeleted, dir));
 			}
 			catch (Exception ex)
 			{
 				ok = false;
-				log.AppendLine("删除失败 " + dir + "：" + ex.Message);
+				log.AppendLine(string.Format(Strings.GcuRemoveDirDeleteFailed, dir, ex.Message));
 			}
 		}
 		return (ok, log.ToString().TrimEnd());
@@ -220,12 +217,12 @@ internal static class GcuPackageRemoval
 		{
 			if (!HasOursProcessRunning(root))
 			{
-				log.AppendLine("本程序 GCU 进程已退出");
+				log.AppendLine(Strings.GcuRemoveProcessesExited);
 				return;
 			}
 			Thread.Sleep(300);
 		}
-		log.AppendLine("等 " + (timeoutMs / 1000) + " 秒仍有本程序 GCU 进程，改由结束进程处理");
+		log.AppendLine(string.Format(Strings.GcuRemoveProcessesTimeout, timeoutMs / 1000));
 	}
 
 	private static bool HasOursProcessRunning(string root)
@@ -278,24 +275,24 @@ internal static class GcuPackageRemoval
 					{
 					if (!IsOurProcess(process, root))
 					{
-						log.AppendLine("跳过进程 " + name + "(" + process.Id + ")：不在本程序 GCU 目录里");
+						log.AppendLine(string.Format(Strings.GcuRemoveProcessForeign, name, process.Id));
 						continue;
 					}
 					process.Kill();
 					if (process.WaitForExit(5000))
 					{
-						log.AppendLine("已结束进程 " + name + "(" + process.Id + ")");
+						log.AppendLine(string.Format(Strings.GcuRemoveProcessKilled, name, process.Id));
 					}
 					else
 					{
-						log.AppendLine("进程 " + name + "(" + process.Id + ") 5 秒内未退出");
+						log.AppendLine(string.Format(Strings.GcuRemoveProcessExitTimeout, name, process.Id));
 					}
 					}
 				}
 			}
 			catch (Exception ex)
 			{
-				log.AppendLine("结束进程 " + name + " 失败：" + ex.Message);
+				log.AppendLine(string.Format(Strings.GcuRemoveProcessKillFailed, name, ex.Message));
 			}
 		}
 	}
@@ -314,14 +311,14 @@ internal static class GcuPackageRemoval
 			using Process process = Process.Start(info);
 			if (process == null)
 			{
-				log.AppendLine("sc " + arguments + "：进程启动失败");
+				log.AppendLine(string.Format(Strings.GcuRemoveScStartFailed, arguments));
 				return false;
 			}
 			string output = process.StandardOutput.ReadToEnd();
 			string error = process.StandardError.ReadToEnd();
 			if (!process.WaitForExit(15000))
 			{
-				log.AppendLine("sc " + arguments + " 超时未返回");
+				log.AppendLine(string.Format(Strings.GcuRemoveScTimeout, arguments));
 				return false;
 			}
 			log.AppendLine("sc " + arguments + " → exit=" + process.ExitCode);
@@ -337,7 +334,7 @@ internal static class GcuPackageRemoval
 		}
 		catch (Exception ex)
 		{
-			log.AppendLine("sc " + arguments + " 异常：" + ex.Message);
+			log.AppendLine(string.Format(Strings.GcuRemoveScException, arguments, ex.Message));
 			return false;
 		}
 	}

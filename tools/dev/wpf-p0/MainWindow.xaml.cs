@@ -792,8 +792,8 @@ public partial class MainWindow : Window
         WideBackgroundToggle.IsEnabled = hasImage;
         WideBackgroundToggle.IsChecked = hasImage && enabled;
         WideBackgroundToggle.ToolTip = hasImage
-            ? "显示/隐藏大窗口自定义背景图"
-            : "先在设置 → 宽屏背景图里选择图片";
+            ? WpfStrings.MainWindow_WideBgToggleHint
+            : WpfStrings.MainWindow_WideBgPickFirst;
         _syncingWideBackgroundToggle = false;
     }
 

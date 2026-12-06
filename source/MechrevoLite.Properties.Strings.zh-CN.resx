@@ -5791,4 +5791,81 @@
   <data name="ThemeContentTransparent" xml:space="preserve">
     <value>控件透出底图（实验）</value>
   </data>
+  <data name="GcuRemoveTitle" xml:space="preserve">
+    <value>移除 GCU</value>
+  </data>
+  <data name="GcuRemoveConfirmFormat" xml:space="preserve">
+    <value>将停止并删除本程序 GCU 目录下的服务（GCUBridge / GCUService），再删除 GCU 本体目录：
+{0}
+{1}
+
+只处理可执行文件在本程序目录内的同名服务与进程，其它位置的 GCU 不受影响。
+不受影响：官方控制台、UWACPIDriver 驱动、自定义风扇曲线与灯效设置。
+移除后风扇 / 功耗 / 灯光改走本地 EC，需要重启程序生效。
+
+继续移除？</value>
+  </data>
+  <data name="GcuRemoveCancelled" xml:space="preserve">
+    <value>已取消</value>
+  </data>
+  <data name="GcuRemoveSuccess" xml:space="preserve">
+    <value>GCU 已移除。</value>
+  </data>
+  <data name="GcuRemovePartial" xml:space="preserve">
+    <value>GCU 未完全移除：</value>
+  </data>
+  <data name="GcuRemovePartialHint" xml:space="preserve">
+    <value>可先切到「EC 控制模式」，或稍后重试。</value>
+  </data>
+  <data name="GcuRemoveServiceOurs" xml:space="preserve">
+    <value>服务 {0} 属于本程序（{1}）</value>
+  </data>
+  <data name="GcuRemoveServiceForeign" xml:space="preserve">
+    <value>跳过服务 {0}：指向 {1}，不是本程序安装的</value>
+  </data>
+  <data name="GcuRemoveServiceUnknown" xml:space="preserve">
+    <value>服务 {0} 状态查不出来 ⇒ 不做删除（避免误删别的 GCU）</value>
+  </data>
+  <data name="GcuRemoveStopUnconfirmed" xml:space="preserve">
+    <value>{0} 停止未确认，继续按进程处理</value>
+  </data>
+  <data name="GcuRemoveDeleteFailed" xml:space="preserve">
+    <value>{0} 删除失败（需要管理员权限，或被系统占用）</value>
+  </data>
+  <data name="GcuRemoveStillExists" xml:space="preserve">
+    <value>{0} 删除后仍然存在</value>
+  </data>
+  <data name="GcuRemoveDirDeleted" xml:space="preserve">
+    <value>已删除 {0}</value>
+  </data>
+  <data name="GcuRemoveDirDeleteFailed" xml:space="preserve">
+    <value>删除失败 {0}：{1}</value>
+  </data>
+  <data name="GcuRemoveProcessesExited" xml:space="preserve">
+    <value>本程序 GCU 进程已退出</value>
+  </data>
+  <data name="GcuRemoveProcessesTimeout" xml:space="preserve">
+    <value>等 {0} 秒仍有本程序 GCU 进程，改由结束进程处理</value>
+  </data>
+  <data name="GcuRemoveProcessForeign" xml:space="preserve">
+    <value>跳过进程 {0}({1})：不在本程序 GCU 目录里</value>
+  </data>
+  <data name="GcuRemoveProcessKilled" xml:space="preserve">
+    <value>已结束进程 {0}({1})</value>
+  </data>
+  <data name="GcuRemoveProcessExitTimeout" xml:space="preserve">
+    <value>进程 {0}({1}) 5 秒内未退出</value>
+  </data>
+  <data name="GcuRemoveProcessKillFailed" xml:space="preserve">
+    <value>结束进程 {0} 失败：{1}</value>
+  </data>
+  <data name="GcuRemoveScStartFailed" xml:space="preserve">
+    <value>sc {0}：进程启动失败</value>
+  </data>
+  <data name="GcuRemoveScTimeout" xml:space="preserve">
+    <value>sc {0} 超时未返回</value>
+  </data>
+  <data name="GcuRemoveScException" xml:space="preserve">
+    <value>sc {0} 异常：{1}</value>
+  </data>
 </root>

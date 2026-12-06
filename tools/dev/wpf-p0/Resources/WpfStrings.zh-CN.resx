@@ -2987,4 +2987,159 @@ GCU：{0} · 宝龙达：{1} · 无界：{2}</value>
   <data name="FanCurveRestoreDefault_Content" xml:space="preserve">
     <value>恢复默认曲线</value>
   </data>
+  <data name="SettingsWindow_MicaTintToolTip" xml:space="preserve">
+    <value>云母强度：100 = 云母最强，0 = 完全不透明</value>
+  </data>
+  <data name="SettingsWindow_MiniWindowBg" xml:space="preserve">
+    <value>迷你窗背景</value>
+  </data>
+  <data name="SettingsWindow_WideWindowBg" xml:space="preserve">
+    <value>宽屏背景</value>
+  </data>
+  <data name="SettingsWindow_WideBgBlur" xml:space="preserve">
+    <value>宽屏背景模糊</value>
+  </data>
+  <data name="SettingsWindow_ControlModeTitle" xml:space="preserve">
+    <value>控制模式</value>
+  </data>
+  <data name="SettingsWindow_ControlModeHint" xml:space="preserve">
+    <value>GCU 模式使用 GCUBridge/GCUService；EC 控制模式会停止 GCU 服务并改走本地 EC</value>
+  </data>
+  <data name="SettingsWindow_ControlModeGcu" xml:space="preserve">
+    <value>GCU 模式</value>
+  </data>
+  <data name="SettingsWindow_ControlModeEc" xml:space="preserve">
+    <value>EC 控制模式</value>
+  </data>
+  <data name="SettingsWindow_ImportGcu" xml:space="preserve">
+    <value>导入 GCU 包…</value>
+  </data>
+  <data name="SettingsWindow_RemoveGcu" xml:space="preserve">
+    <value>移除 GCU</value>
+  </data>
+  <data name="SettingsWindow_PerfOnBattery" xml:space="preserve">
+    <value>允许离电使用狂暴/自定义模式</value>
+  </data>
+  <data name="SettingsWindow_SysSnapEnable" xml:space="preserve">
+    <value>自动恢复基准</value>
+  </data>
+  <data name="SettingsWindow_SysSnapPowerPlan" xml:space="preserve">
+    <value>电源计划</value>
+  </data>
+  <data name="SettingsWindow_SysSnapPowerOverlay" xml:space="preserve">
+    <value>Windows 电源模式</value>
+  </data>
+  <data name="SettingsWindow_SysSnapCpuBoost" xml:space="preserve">
+    <value>CPU 睿频模式</value>
+  </data>
+  <data name="SettingsWindow_SysSnapRefreshHz" xml:space="preserve">
+    <value>屏幕刷新率</value>
+  </data>
+  <data name="SettingsWindow_SysSnapMaxFreq" xml:space="preserve">
+    <value>处理器最大频率</value>
+  </data>
+  <data name="SettingsWindow_SysSnapRecapture" xml:space="preserve">
+    <value>以当前系统状态重新记录</value>
+  </data>
+  <data name="SettingsWindow_SysSnapClear" xml:space="preserve">
+    <value>清理基准记忆</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonTitle" xml:space="preserve">
+    <value>性能模式按键</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonHint" xml:space="preserve">
+    <value>自定义电脑实体性能模式按键：可改绑快捷开关或轮换自定义配置；仅在 EC 控制模式下生效。</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonAction" xml:space="preserve">
+    <value>按钮功能</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonMode" xml:space="preserve">
+    <value>默认：切换性能模式</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonQuick" xml:space="preserve">
+    <value>快捷开关</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonApp" xml:space="preserve">
+    <value>启动应用</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonCycle" xml:space="preserve">
+    <value>轮换自定义配置</value>
+  </data>
+  <data name="SettingsWindow_ChooseEllipsis" xml:space="preserve">
+    <value>选择…</value>
+  </data>
+  <data name="SettingsWindow_OverlayLockedStatus" xml:space="preserve">
+    <value>悬浮窗已锁定，可在托盘菜单或设置中解锁</value>
+  </data>
+  <data name="SettingsWindow_OverlayUnlockedStatus" xml:space="preserve">
+    <value>悬浮窗已解锁</value>
+  </data>
+  <data name="SettingsWindow_ControlModeCurrentEc" xml:space="preserve">
+    <value>当前：EC 控制模式</value>
+  </data>
+  <data name="SettingsWindow_ControlModeCurrentGcu" xml:space="preserve">
+    <value>当前：GCU 模式</value>
+  </data>
+  <data name="SettingsWindow_NotSelected" xml:space="preserve">
+    <value>未选择</value>
+  </data>
+  <data name="SettingsWindow_PickCustomButtonApp" xml:space="preserve">
+    <value>选择性能模式按键要启动的应用</value>
+  </data>
+  <data name="SettingsWindow_SysSnapReadFailedPrefix" xml:space="preserve">
+    <value>读取基准失败：</value>
+  </data>
+  <data name="SettingsWindow_SysSnapRecaptureFailedPrefix" xml:space="preserve">
+    <value>重新记录失败：</value>
+  </data>
+  <data name="SettingsWindow_SaveFailedPrefix" xml:space="preserve">
+    <value>保存失败：</value>
+  </data>
+  <data name="SettingsWindow_SysSnapCleared" xml:space="preserve">
+    <value>已清理基准记忆（自动恢复开关未变）。</value>
+  </data>
+  <data name="SettingsWindow_ClearFailedPrefix" xml:space="preserve">
+    <value>清理失败：</value>
+  </data>
+  <data name="SettingsWindow_GcuImporting" xml:space="preserve">
+    <value>正在导入…</value>
+  </data>
+  <data name="SettingsWindow_GcuImportFinished" xml:space="preserve">
+    <value>导入流程已结束：如提示安装成功，请把上方控制模式切到「GCU 模式」并重启程序。</value>
+  </data>
+  <data name="SettingsWindow_GcuImportFailedPrefix" xml:space="preserve">
+    <value>导入 GCU 失败：</value>
+  </data>
+  <data name="SettingsWindow_GcuRemovedStatus" xml:space="preserve">
+    <value>GCU 已移除，建议切到「EC 控制模式」后重启程序</value>
+  </data>
+  <data name="SettingsWindow_GcuRemoveFailedPrefix" xml:space="preserve">
+    <value>移除 GCU 失败：</value>
+  </data>
+  <data name="SettingsWindow_SwitchToEcConfirm" xml:space="preserve">
+    <value>切换到 EC 控制模式会停止 GCUBridge 和 GCUService，之后由本地 EC 接管。
+
+继续？</value>
+  </data>
+  <data name="SettingsWindow_NoGcuStayEc" xml:space="preserve">
+    <value>本机没有 GCU 服务，先按 EC 控制模式运行。装好 GCU 后可再切回 GCU 模式。</value>
+  </data>
+  <data name="SettingsWindow_ControlModeSwitchedRestarting" xml:space="preserve">
+    <value>控制模式已切换，正在自动重启…</value>
+  </data>
+  <data name="SettingsWindow_IsolationEcDisabled" xml:space="preserve">
+    <value> · EC 模式：GCU 服务已停用（开机不自启）</value>
+  </data>
+  <data name="SettingsWindow_IsolationGcuNotRestored" xml:space="preserve">
+    <value> · GCU 模式：GCU 服务尚未恢复（点「取消隔离」恢复）</value>
+  </data>
+  <data name="SettingsWindow_IsolationGcuKept" xml:space="preserve">
+    <value> · GCU 模式：GCU 服务保留</value>
+  </data>
+  <data name="MainWindow_WideBgToggleHint" xml:space="preserve">
+    <value>显示/隐藏大窗口自定义背景图</value>
+  </data>
+  <data name="MainWindow_WideBgPickFirst" xml:space="preserve">
+    <value>先在设置 → 宽屏背景图里选择图片</value>
+  </data>
 </root>

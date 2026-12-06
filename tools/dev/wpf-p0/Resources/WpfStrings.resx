@@ -2987,4 +2987,159 @@ Cancel: do not switch</value>
   <data name="FanCurveRestoreDefault_Content" xml:space="preserve">
     <value>Restore default curve</value>
   </data>
+  <data name="SettingsWindow_MicaTintToolTip" xml:space="preserve">
+    <value>Mica tint strength: 100 = strongest Mica, 0 = completely opaque</value>
+  </data>
+  <data name="SettingsWindow_MiniWindowBg" xml:space="preserve">
+    <value>Mini window background</value>
+  </data>
+  <data name="SettingsWindow_WideWindowBg" xml:space="preserve">
+    <value>Wide window background</value>
+  </data>
+  <data name="SettingsWindow_WideBgBlur" xml:space="preserve">
+    <value>Wide background blur</value>
+  </data>
+  <data name="SettingsWindow_ControlModeTitle" xml:space="preserve">
+    <value>Control mode</value>
+  </data>
+  <data name="SettingsWindow_ControlModeHint" xml:space="preserve">
+    <value>GCU mode uses GCUBridge/GCUService; EC control mode stops GCU services and uses the local EC</value>
+  </data>
+  <data name="SettingsWindow_ControlModeGcu" xml:space="preserve">
+    <value>GCU mode</value>
+  </data>
+  <data name="SettingsWindow_ControlModeEc" xml:space="preserve">
+    <value>EC control mode</value>
+  </data>
+  <data name="SettingsWindow_ImportGcu" xml:space="preserve">
+    <value>Import GCU package…</value>
+  </data>
+  <data name="SettingsWindow_RemoveGcu" xml:space="preserve">
+    <value>Remove GCU</value>
+  </data>
+  <data name="SettingsWindow_PerfOnBattery" xml:space="preserve">
+    <value>Allow Turbo / Custom mode on battery</value>
+  </data>
+  <data name="SettingsWindow_SysSnapEnable" xml:space="preserve">
+    <value>Auto-restore baseline</value>
+  </data>
+  <data name="SettingsWindow_SysSnapPowerPlan" xml:space="preserve">
+    <value>Power plan</value>
+  </data>
+  <data name="SettingsWindow_SysSnapPowerOverlay" xml:space="preserve">
+    <value>Windows power mode</value>
+  </data>
+  <data name="SettingsWindow_SysSnapCpuBoost" xml:space="preserve">
+    <value>CPU boost mode</value>
+  </data>
+  <data name="SettingsWindow_SysSnapRefreshHz" xml:space="preserve">
+    <value>Display refresh rate</value>
+  </data>
+  <data name="SettingsWindow_SysSnapMaxFreq" xml:space="preserve">
+    <value>Max processor frequency</value>
+  </data>
+  <data name="SettingsWindow_SysSnapRecapture" xml:space="preserve">
+    <value>Capture current system state</value>
+  </data>
+  <data name="SettingsWindow_SysSnapClear" xml:space="preserve">
+    <value>Clear captured baseline</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonTitle" xml:space="preserve">
+    <value>Performance mode key</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonHint" xml:space="preserve">
+    <value>Customize the physical performance mode key: rebind to a quick toggle or cycle custom profiles (EC control mode only).</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonAction" xml:space="preserve">
+    <value>Key action</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonMode" xml:space="preserve">
+    <value>Default: Switch performance mode</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonQuick" xml:space="preserve">
+    <value>Quick toggle</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonApp" xml:space="preserve">
+    <value>Launch app</value>
+  </data>
+  <data name="SettingsWindow_CustomButtonCycle" xml:space="preserve">
+    <value>Cycle custom profiles</value>
+  </data>
+  <data name="SettingsWindow_ChooseEllipsis" xml:space="preserve">
+    <value>Browse…</value>
+  </data>
+  <data name="SettingsWindow_OverlayLockedStatus" xml:space="preserve">
+    <value>Overlay locked; unlock from the tray menu or Settings</value>
+  </data>
+  <data name="SettingsWindow_OverlayUnlockedStatus" xml:space="preserve">
+    <value>Overlay unlocked</value>
+  </data>
+  <data name="SettingsWindow_ControlModeCurrentEc" xml:space="preserve">
+    <value>Current: EC control mode</value>
+  </data>
+  <data name="SettingsWindow_ControlModeCurrentGcu" xml:space="preserve">
+    <value>Current: GCU mode</value>
+  </data>
+  <data name="SettingsWindow_NotSelected" xml:space="preserve">
+    <value>Not selected</value>
+  </data>
+  <data name="SettingsWindow_PickCustomButtonApp" xml:space="preserve">
+    <value>Select app to launch with the performance mode key</value>
+  </data>
+  <data name="SettingsWindow_SysSnapReadFailedPrefix" xml:space="preserve">
+    <value>Failed to read baseline: </value>
+  </data>
+  <data name="SettingsWindow_SysSnapRecaptureFailedPrefix" xml:space="preserve">
+    <value>Failed to capture baseline: </value>
+  </data>
+  <data name="SettingsWindow_SaveFailedPrefix" xml:space="preserve">
+    <value>Save failed: </value>
+  </data>
+  <data name="SettingsWindow_SysSnapCleared" xml:space="preserve">
+    <value>Cleared captured baseline (auto-restore toggle unchanged).</value>
+  </data>
+  <data name="SettingsWindow_ClearFailedPrefix" xml:space="preserve">
+    <value>Clear failed: </value>
+  </data>
+  <data name="SettingsWindow_GcuImporting" xml:space="preserve">
+    <value>Importing…</value>
+  </data>
+  <data name="SettingsWindow_GcuImportFinished" xml:space="preserve">
+    <value>Import finished: if installation succeeded, switch Control mode above to "GCU mode" and restart the app.</value>
+  </data>
+  <data name="SettingsWindow_GcuImportFailedPrefix" xml:space="preserve">
+    <value>Failed to import GCU: </value>
+  </data>
+  <data name="SettingsWindow_GcuRemovedStatus" xml:space="preserve">
+    <value>GCU removed; recommend switching to "EC control mode" and restarting the app</value>
+  </data>
+  <data name="SettingsWindow_GcuRemoveFailedPrefix" xml:space="preserve">
+    <value>Failed to remove GCU: </value>
+  </data>
+  <data name="SettingsWindow_SwitchToEcConfirm" xml:space="preserve">
+    <value>Switching to EC control mode will stop GCUBridge and GCUService, and hand control over to the local EC.
+
+Continue?</value>
+  </data>
+  <data name="SettingsWindow_NoGcuStayEc" xml:space="preserve">
+    <value>No GCU service is installed on this PC; continuing in EC control mode. You can switch back to GCU mode after installing GCU.</value>
+  </data>
+  <data name="SettingsWindow_ControlModeSwitchedRestarting" xml:space="preserve">
+    <value>Control mode switched, restarting…</value>
+  </data>
+  <data name="SettingsWindow_IsolationEcDisabled" xml:space="preserve">
+    <value> · EC mode: GCU services disabled (no auto-start)</value>
+  </data>
+  <data name="SettingsWindow_IsolationGcuNotRestored" xml:space="preserve">
+    <value> · GCU mode: GCU services not restored yet (click "Restore official" to restore)</value>
+  </data>
+  <data name="SettingsWindow_IsolationGcuKept" xml:space="preserve">
+    <value> · GCU mode: GCU services kept</value>
+  </data>
+  <data name="MainWindow_WideBgToggleHint" xml:space="preserve">
+    <value>Show/hide wide window custom background</value>
+  </data>
+  <data name="MainWindow_WideBgPickFirst" xml:space="preserve">
+    <value>Select an image in Settings → Wide background image first</value>
+  </data>
 </root>

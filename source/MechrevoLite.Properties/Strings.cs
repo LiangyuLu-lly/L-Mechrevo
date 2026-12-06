@@ -1947,4 +1947,28 @@ internal class Strings
 
 	/// <summary>2026-10-15（C-1 老机型 MICommonInterface）：本机使用老机型接口，仅支持三个内置性能档。</summary>
 	internal static string LegacyMifsTip => ResourceManager.GetString("LegacyMifsTip", resourceCulture);
+
+	internal static string GcuRemoveTitle => ResourceManager.GetString("GcuRemoveTitle", resourceCulture);
+	internal static string GcuRemoveConfirmFormat => ResourceManager.GetString("GcuRemoveConfirmFormat", resourceCulture);
+	internal static string GcuRemoveCancelled => ResourceManager.GetString("GcuRemoveCancelled", resourceCulture);
+	internal static string GcuRemoveSuccess => ResourceManager.GetString("GcuRemoveSuccess", resourceCulture);
+	internal static string GcuRemovePartial => ResourceManager.GetString("GcuRemovePartial", resourceCulture);
+	internal static string GcuRemovePartialHint => ResourceManager.GetString("GcuRemovePartialHint", resourceCulture);
+	internal static string GcuRemoveServiceOurs => ResourceManager.GetString("GcuRemoveServiceOurs", resourceCulture);
+	internal static string GcuRemoveServiceForeign => ResourceManager.GetString("GcuRemoveServiceForeign", resourceCulture);
+	internal static string GcuRemoveServiceUnknown => ResourceManager.GetString("GcuRemoveServiceUnknown", resourceCulture);
+	internal static string GcuRemoveStopUnconfirmed => ResourceManager.GetString("GcuRemoveStopUnconfirmed", resourceCulture);
+	internal static string GcuRemoveDeleteFailed => ResourceManager.GetString("GcuRemoveDeleteFailed", resourceCulture);
+	internal static string GcuRemoveStillExists => ResourceManager.GetString("GcuRemoveStillExists", resourceCulture);
+	internal static string GcuRemoveDirDeleted => ResourceManager.GetString("GcuRemoveDirDeleted", resourceCulture);
+	internal static string GcuRemoveDirDeleteFailed => ResourceManager.GetString("GcuRemoveDirDeleteFailed", resourceCulture);
+	internal static string GcuRemoveProcessesExited => ResourceManager.GetString("GcuRemoveProcessesExited", resourceCulture);
+	internal static string GcuRemoveProcessesTimeout => ResourceManager.GetString("GcuRemoveProcessesTimeout", resourceCulture);
+	internal static string GcuRemoveProcessForeign => ResourceManager.GetString("GcuRemoveProcessForeign", resourceCulture);
+	internal static string GcuRemoveProcessKilled => ResourceManager.GetString("GcuRemoveProcessKilled", resourceCulture);
+	internal static string GcuRemoveProcessExitTimeout => ResourceManager.GetString("GcuRemoveProcessExitTimeout", resourceCulture);
+	internal static string GcuRemoveProcessKillFailed => ResourceManager.GetString("GcuRemoveProcessKillFailed", resourceCulture);
+	internal static string GcuRemoveScStartFailed => ResourceManager.GetString("GcuRemoveScStartFailed", resourceCulture);
+	internal static string GcuRemoveScTimeout => ResourceManager.GetString("GcuRemoveScTimeout", resourceCulture);
+	internal static string GcuRemoveScException => ResourceManager.GetString("GcuRemoveScException", resourceCulture);
 }
