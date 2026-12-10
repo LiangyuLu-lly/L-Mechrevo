@@ -13804,12 +13804,17 @@ return;
             L_Mechrevo.WpfP0.Services.PowerStatusService.Read().BatteryRateWatts);
     }
 
-    internal Task ExportDiagnosticPackForFeedbackAsync()
+    internal Task<string?> ExportDiagnosticPackForFeedbackAsync()
     {
-        return ExportDiagnosticPackAsync();
+        return ExportDiagnosticPackAsync(showOpenPrompt: true);
     }
 
-    private async Task ExportDiagnosticPackAsync()
+    internal Task<string?> ExportDiagnosticPackForUploadAsync()
+    {
+        return ExportDiagnosticPackAsync(showOpenPrompt: false);
+    }
+
+    private async Task<string?> ExportDiagnosticPackAsync(bool showOpenPrompt = true)
     {
         Microsoft.Win32.SaveFileDialog dialog = new()
         {
@@ -13822,7 +13827,7 @@ return;
         };
         if (dialog.ShowDialog(this) != true)
         {
-            return;
+            return null;
         }
         StatusText.Text = WpfStrings.FeedbackWindow_xaml_Text_5;
         try
@@ -13830,7 +13835,7 @@ return;
             DiagnosticPackInputs inputs = DiagnosticPackCapture.Capture();
             DiagnosticPackResult result = await DiagnosticPackRunner.ExportAsync(dialog.FileName, inputs);
             StatusText.Text = WpfStrings.OriginalStyleWindow_xaml_Text_88 + System.IO.Path.GetFileName(result.ZipPath);
-            if (MessageBox.Show(this,
+            if (showOpenPrompt && MessageBox.Show(this,
                     WpfStrings.L("诊断包已导出，是否打开所在文件夹？", "Diagnostic package exported. Open containing folder?"),
                     "L-Mechrevo", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
             {
@@ -13845,10 +13850,12 @@ return;
                 {
                 }
             }
+            return result.ZipPath;
         }
         catch (Exception ex)
         {
             StatusText.Text = WpfStrings.OriginalStyleWindow_xaml_Text_89 + ex.Message;
+            return null;
         }
     }
 
