@@ -18,6 +18,7 @@ $crashes = $pdo->query('SELECT COUNT(*) AS c FROM logs WHERE crashed = 1')->fetc
 $recentCrash = $pdo->query('SELECT received_at, install_id, version, batch, bytes FROM logs WHERE crashed = 1 ORDER BY id DESC LIMIT 20')->fetchAll();
 $fb = $pdo->query('SELECT COUNT(*) AS c FROM feedback')->fetch();
 $diag = $pdo->query('SELECT COUNT(*) AS c FROM diagnostics')->fetch();
+$dumps = $pdo->query('SELECT COUNT(*) AS c FROM crash_dumps')->fetch();
 $recentFb = $pdo->query('SELECT ticket, received_at, version, model, contact, substr(message,1,120) AS m, status FROM feedback ORDER BY id DESC LIMIT 20')->fetchAll();
 $recentDiag = $pdo->query('SELECT ticket, received_at, version, model, note, size, sha256, status FROM diagnostics ORDER BY id DESC LIMIT 20')->fetchAll();
 $health = [
@@ -30,6 +31,7 @@ $health = [
     'crashes' => (int)($crashes['c'] ?? 0),
     'feedback' => (int)($fb['c'] ?? 0),
     'diagnostics' => (int)($diag['c'] ?? 0),
+    'crash_dumps' => (int)($dumps['c'] ?? 0),
 ];
 ?>
 <!doctype html>
@@ -65,6 +67,7 @@ code{color:#9bd8ff}
   <div class="card">崩溃日志<b><?= h((string)$health['crashes']) ?></b></div>
   <div class="card">反馈<b><?= h((string)$health['feedback']) ?></b></div>
   <div class="card">诊断包<b><?= h((string)$health['diagnostics']) ?></b></div>
+  <div class="card">崩溃转储<b><?= h((string)$health['crash_dumps']) ?></b></div>
 </div>
 
 <h2>近 7 天版本分布</h2>
