@@ -1,22 +1,22 @@
 {
   "schema": 1,
-  "updated": "2026-12-11",
+  "updated": "2026-12-10",
   "channels": {
     "beta": {
-      "latest": "beta23.8.7",
-      "release_date": "2026-12-03",
-      "notes": "新增：Intel CPU 电压调节（需要 BIOS 解锁）；HID 固件迎宾灯支持。\n改进：移除 InpOut 端口通道，统一走 PawnIO 或 ACPIDriver；宝龙达机器使用宝龙达专用驱动接口。\n修复：安装器不再自动下载外置 GCU 包；Logo 灯开关回弹；HID 键盘下发失败；自定义模式电源计划“不改变”回退；检查更新窗口在无新版本时也显示最新说明。",
-      "filename": "LM-beta23.8.7-setup.exe",
-      "size": 13215694,
-      "sha256": "2BA364C7FCC384528C18F140778F6591D5F0D68C0871E9C76B64735F59EA8539",
-      "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.7-setup.exe",
+      "latest": "beta23.8.8",
+      "release_date": "2026-12-10",
+      "notes": "beta23.8.8\n\n新增：\n- 更新清单 ECDSA P-256 签名校验。\n- 问题反馈可上传诊断包并返回工单编号。\n- 机型声明表支持签名拉取与本地缓存。\n\n说明：\n- 硬件控制逻辑与 beta23.8.7 相同；本版主要变更在更新、反馈和机型表链路。",
+      "filename": "LM-beta23.8.8-setup.exe",
+      "size": 13220691,
+      "sha256": "107BEB4F86726E757177F98721F6AF490C756DCABBB7648F9208BD22C42D9667",
+      "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.8-setup.exe",
       "download_page": "https://l-mechrevo.cn",
       "min_version": "0.289.0",
       "rollout": 100,
       "force": false,
       "signature_alg": "ECDSA-P256-SHA256",
       "public_key_id": "lm-release-2026-12",
-      "signature": "MEUCIQCXppb1vt1tBNptGWSZu2thSyOgRFyFg+OFfJizmPL/LAIgIe7WaeqZ2eoqAv/pZaBUKaCLIod+n0xEuq7OkH3bb4E="
+      "signature": "MEUCIExYJ7P9andRXTbITUKfROmVA+XOW/+tiYM8Hdtuw5JGAiEAsxxCZtcgKl0PS096hqrYCjQoiC0pi2FDCIf4RjwTAVE="
     },
     "stable": {
       "latest": "beta23.8.7",

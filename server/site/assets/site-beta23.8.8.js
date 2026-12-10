@@ -5,13 +5,13 @@
  * 发布新版时替换这个对象即可，字段与 release.json 的 data 一致。
  * ===================================================================== */
 const FALLBACK_RELEASE = {
-  "latest_version": "beta23.8.7",
+  "latest_version": "beta23.8.8",
   "release_date": "2026-12-02",
   "notes": "",
-  "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.7-setup.exe",
-  "sha256": "2BA364C7FCC384528C18F140778F6591D5F0D68C0871E9C76B64735F59EA8539",
-  "size": 13215694,
-  "filename": "LM-beta23.8.7-setup.exe"
+  "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.8-setup.exe",
+  "sha256": "107BEB4F86726E757177F98721F6AF490C756DCABBB7648F9208BD22C42D9667",
+  "size": 13220691,
+  "filename": "LM-beta23.8.8-setup.exe"
 };
 const RELEASE_API = '/release.json';
 
