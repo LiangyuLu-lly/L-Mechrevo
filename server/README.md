@@ -60,7 +60,8 @@ this signature and remain covered by the existing SHA-256/size checks.
 sudo apt-get update
 sudo apt-get install -y php8.1-fpm php8.1-sqlite3 php8.1-zip php8.1-mbstring php8.1-curl php8.1-xml sqlite3 apache2-utils fail2ban
 sudo install -d -o www-data -g www-data -m 750 /var/lib/lm /var/lib/lm/uploads /var/lib/lm/logs
-sudo install -d -m 755 /var/www/usage/api /var/www/usage/api/data /var/www/usage/api/admin /var/www/usage/download /var/www/usage/source
+sudo install -d -m 755 /var/www/usage/api /var/www/usage/api/data /var/www/usage/api/admin /var/www/usage/download /var/www/usage/source /var/www/site
+sudo cp -a server/site/. /var/www/site/
 sudo install -m 644 server/api/*.php /var/www/usage/api/
 sudo install -m 644 server/api/data/*.json /var/www/usage/api/data/
 sudo install -m 644 server/api/admin/*.php /var/www/usage/admin/
