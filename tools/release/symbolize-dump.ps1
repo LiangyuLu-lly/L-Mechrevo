@@ -3,7 +3,8 @@ param(
     [string]$Dump,
     [string]$SymbolPath = "",
     [string]$Out = "",
-    [switch]$Upload
+    [switch]$Upload,
+    [switch]$MicrosoftSymbols
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,8 +36,10 @@ $commands = New-Object System.Collections.Generic.List[string]
 foreach ($dir in $symbolDirs) {
     $commands.Add("setsymbolserver -directory `"$dir`"")
 }
-$commands.Add("setsymbolserver -ms")
-$commands.Add("loadsymbols")
+if ($MicrosoftSymbols) {
+    $commands.Add("setsymbolserver -ms")
+    $commands.Add("loadsymbols")
+}
 $commands.Add("clrstack -a")
 $commands.Add("pe")
 $commands.Add("clrmodules")
