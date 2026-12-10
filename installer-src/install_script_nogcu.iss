@@ -4,19 +4,19 @@
 
 [Setup]
 AppName=L-Mechrevo
-AppVerName=L-Mechrevo beta23.8.9
+AppVerName=L-Mechrevo beta23.8.10
 AppId={{8F4E2C71-9B3A-4D6E-A1C2-7E5B9D0F3A64}
-AppVersion=beta23.8.9
+AppVersion=beta23.8.10
 AppPublisher=L-Mechrevo contributors
 AppCopyright=Copyright (C) 2026 L-Mechrevo contributors. GPL-3.0-only.
 DefaultDirName={autopf}\L-Mechrevo
 DefaultGroupName=L-Mechrevo
-OutputBaseFilename=LM-beta23.8.9-setup
+OutputBaseFilename=LM-beta23.8.10-setup
 UninstallDisplayIcon={app}\L-Mechrevo.exe
 SetupIconFile=files\favicon.ico
-VersionInfoVersion=23.8.9.0
-VersionInfoProductVersion=23.8.9.0
-UninstallDisplayName=L-Mechrevo beta23.8.9
+VersionInfoVersion=23.8.10.0
+VersionInfoProductVersion=23.8.10.0
+UninstallDisplayName=L-Mechrevo beta23.8.10
 Compression=lzma2
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -149,6 +149,9 @@ english.RuntimeDeclined=.NET Desktop Runtime 10 (x64) is missing; setup cannot c
 ; To achieve better results after recompilation, use the real language files
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; 
 Name: "english"; MessagesFile: "compiler:Default.isl";
+
+[Dirs]
+Name: "{localappdata}\MechrevoLite\CrashDumps"
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\L-Mechrevo.exe"; ValueType: string; ValueName: "DumpFolder"; ValueData: "{localappdata}\MechrevoLite\CrashDumps"; Flags: uninsdeletekey
