@@ -256,6 +256,7 @@ public class Startup
 
 	public static void StartupCheck()
 	{
+		MechrevoLite.Hardware.ModelRegistryServer.RefreshInBackground();
 		RunStartupCheckSafely(StartupCheckCore, (Exception ex) =>
 		{
 			Logger.WriteLine("Startup task check failed: " + ex.Message);
