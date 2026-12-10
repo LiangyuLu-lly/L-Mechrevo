@@ -99,7 +99,8 @@ Add cron entries:
 
 - `UpdateChecker` already calls `/api/update_check.php`.
 - `UsageTelemetry` already calls `/api/heartbeat.php` and `/api/log.php`.
-- `FeedbackWindow` currently exports a diagnostic pack and opens GitHub Issues;
-  a future client release can POST it to `/api/diagnostic.php` and show the ticket.
+- `FeedbackWindow` in `main` now exports a pack and can POST it to
+  `/api/diagnostic.php`, showing the returned ticket. The published `beta23.8.7`
+  binary still only exports; the button ships in the next build.
 - `ModelRegistryData` still uses the embedded registry; `/api/model-registry.php`
-  is ready for a signed, cached server overlay in a future release.
+  and `/compat/` are ready for a signed, cached server overlay in a future release.
