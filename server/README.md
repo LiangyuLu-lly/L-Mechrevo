@@ -69,6 +69,7 @@ sudo ln -sf /etc/nginx/sites-available/l-mechrevo.conf /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo install -m 755 server/tools/lm-retention.sh /usr/local/bin/lm-retention.sh
 sudo install -m 755 server/tools/lm-backup.sh /usr/local/bin/lm-backup.sh
+sudo install -m 755 server/tools/lm-healthcheck.sh /usr/local/bin/lm-healthcheck.sh
 ```
 
 Create the admin basic-auth file out of band:
@@ -84,6 +85,7 @@ Add cron entries:
 ```cron
 30 3 * * * root /usr/local/bin/lm-backup.sh >> /var/log/lm-backup.log 2>&1
 30 4 * * * root /usr/local/bin/lm-retention.sh >> /var/log/lm-retention.log 2>&1
+*/5 * * * * root /usr/local/bin/lm-healthcheck.sh || logger -t lm-health "health check failed"
 ```
 
 ## Security / operations
