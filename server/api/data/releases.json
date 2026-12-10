@@ -3,20 +3,20 @@
   "updated": "2026-12-10",
   "channels": {
     "beta": {
-      "latest": "beta23.8.8",
+      "latest": "beta23.8.9",
       "release_date": "2026-12-10",
-      "notes": "beta23.8.8\n\n新增：\n- 更新清单 ECDSA P-256 签名校验。\n- 问题反馈可上传诊断包并返回工单编号。\n- 机型声明表支持签名拉取与本地缓存。\n\n说明：\n- 硬件控制逻辑与 beta23.8.7 相同；本版主要变更在更新、反馈和机型表链路。",
-      "filename": "LM-beta23.8.8-setup.exe",
-      "size": 13220691,
-      "sha256": "107BEB4F86726E757177F98721F6AF490C756DCABBB7648F9208BD22C42D9667",
-      "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.8-setup.exe",
+      "notes": "beta23.8.9\n\n新增：\n- ICC 云客户端兜底：优先读取 L-Mechrevo 签名 ICC 清单，按面板 PnP / 友好名 / 序列号 / MAC 匹配，下载后校验 SHA-256/大小再导入。\n- ICC 管理后台与公开 ICC 页；当前提供 Generic sRGB reference（手动下载，不自动套用）。\n\n说明：\n- 厂商 ICC 服务器仍保留；L-Mechrevo ICC 云只在签名清单命中时优先。\n- 硬件控制逻辑与 beta23.8.8 相同。",
+      "filename": "LM-beta23.8.9-setup.exe",
+      "size": 13222884,
+      "sha256": "0DB40760FDE52F7D49CB70A02952BE4E3CB6CB6A38601C1E039A29A614E13402",
+      "download_url": "https://stats.l-mechrevo.cn/download/LM-beta23.8.9-setup.exe",
       "download_page": "https://l-mechrevo.cn",
       "min_version": "0.289.0",
       "rollout": 100,
       "force": false,
       "signature_alg": "ECDSA-P256-SHA256",
       "public_key_id": "lm-release-2026-12",
-      "signature": "MEUCIExYJ7P9andRXTbITUKfROmVA+XOW/+tiYM8Hdtuw5JGAiEAsxxCZtcgKl0PS096hqrYCjQoiC0pi2FDCIf4RjwTAVE="
+      "signature": "MEQCIBSsuwIMVB36DoEMvmlAKrxgTm8BJeQnoQ7VpCoLehC+AiBMZSSRnTE7oC7FO0mj5PYuuhka1caB+p6Z+/0q17Lv9g=="
     },
     "stable": {
       "latest": "beta23.8.7",
