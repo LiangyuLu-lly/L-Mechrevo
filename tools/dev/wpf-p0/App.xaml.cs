@@ -326,6 +326,7 @@ public partial class App : Application
         ApplyFont();
         // ⭐ task-22：与旧 Program 一致，后台核对/修复启动计划任务（失败只记日志，不阻塞 UI）✅
         _ = System.Threading.Tasks.Task.Run(() => global::Startup.StartupCheck());
+        MechrevoLite.Hardware.ModelRegistryServer.RefreshInBackground();
         _ = Task.Run(() => MechrevoLite.HardwareControl.EnableLocalMonitoring());
         base.OnStartup(e);
         // 系统 CapsLock / NumLock 变化时弹 LM OSD，并让快捷开关跟随真实状态。

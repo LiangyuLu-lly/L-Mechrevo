@@ -42,3 +42,20 @@ python tools\release\publish-release.py `
 The client must verify `signature` with the embedded public key before trusting
 `download_url`/`sha256`. Without that client-side check the signature is only
 defence in depth at the transport layer.
+
+## Model registry
+
+The model registry is signed separately because the client caches it and uses it
+on the next startup. The envelope carries the exact registry bytes:
+
+```powershell
+python tools\release\sign-model-registry.py `
+  --registry server\api\data\model-registry.json `
+  --out server\api\data\model-registry-signed.json
+```
+
+Upload `model-registry-signed.json` to
+`/var/www/usage/api/data/model-registry-signed.json`. The client fetches
+`/api/model-registry-signed.php`, verifies the ECDSA signature and SHA-256, and
+only then writes `%APPDATA%\MechrevoLite\model-registry.signed.json`. A bad cache
+is rejected and the embedded registry is used.

@@ -78,6 +78,13 @@ public sealed class ModelRegistryData
 
 	public static ModelRegistryData Load()
 	{
+		ModelRegistryData? cached = ModelRegistryServer.TryLoadCached();
+		if (cached != null)
+		{
+			LogSummary(cached, "服务器缓存");
+			return cached;
+		}
+
 		using Stream stream = typeof(ModelRegistryData).Assembly.GetManifestResourceStream("LMechrevo.model-registry.json");
 		if (stream == null)
 		{
@@ -85,15 +92,20 @@ public sealed class ModelRegistryData
 		}
 		using StreamReader streamReader = new StreamReader(stream);
 		ModelRegistryData modelRegistryData = Parse(streamReader.ReadToEnd());
+		LogSummary(modelRegistryData, "内置");
+		return modelRegistryData;
+	}
+
+	private static void LogSummary(ModelRegistryData data, string source)
+	{
 		try
 		{
-			Logger.WriteLine("[model-manifest] " + modelRegistryData.DescribeManifests());
+			Logger.WriteLine("[model-manifest] 来源=" + source + " · " + data.DescribeManifests());
 		}
 		catch (Exception ex)
 		{
 			Logger.WriteLine("[model-manifest] 摘要写入失败：" + ex.Message);
 		}
-		return modelRegistryData;
 	}
 
 	public static ModelRegistryData Parse(string json)

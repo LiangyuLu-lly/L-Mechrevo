@@ -22,7 +22,8 @@ This directory is the public, reproducible server code for `l-mechrevo.cn` and
 | `/api/log.php` | POST | Error/log batch with receipt (`batch`/`bytes`/`sha256`) |
 | `/api/feedback.php` | POST | Feedback ticket |
 | `/api/diagnostic.php` | POST | Diagnostic zip upload (max 50 MB) |
-| `/api/model-registry.php` | GET | Model/channel declaration table |
+| `/api/model-registry.php` | GET | Raw model/channel declaration table |
+| `/api/model-registry-signed.php` | GET | Signed registry envelope (client cache) |
 | `/download/<file>` | GET | Setup downloads, Range supported |
 | `/source/<file>` | GET | Release source archive and signing public key |
 | `/compat/` | GET | Human-readable model compatibility table |
@@ -105,5 +106,7 @@ Add cron entries:
 - `FeedbackWindow` in `main` now exports a pack and can POST it to
   `/api/diagnostic.php`, showing the returned ticket. The published `beta23.8.7`
   binary still only exports; the button ships in the next build.
-- `ModelRegistryData` still uses the embedded registry; `/api/model-registry.php`
-  and `/compat/` are ready for a signed, cached server overlay in a future release.
+- `ModelRegistryData` prefers a verified local cache of
+  `/api/model-registry-signed.php`; the embedded registry remains the fallback.
+  The client refreshes in the background and uses the new table on the next
+  startup. `/compat/` continues to read the raw endpoint.

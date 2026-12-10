@@ -68,10 +68,27 @@ jqId95HwqaaEg6R+T6IDxAge+URTxYfKLreTrAz9ZYcOO40q8JEwACpjTw==
 
 		var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 		byte[] message = JsonSerializer.SerializeToUtf8Bytes(payload, options);
+		return VerifyBytes(message, signature, out reason);
+	}
+
+	/// <summary>Verifies a raw payload (e.g. the model-registry JSON bytes) with the same key.</summary>
+	internal static bool VerifyBytes(byte[] data, string signatureBase64, out string reason)
+	{
+		reason = "";
+		if (data == null || data.Length == 0)
+		{
+			reason = "empty payload";
+			return false;
+		}
+		if (string.IsNullOrWhiteSpace(signatureBase64))
+		{
+			reason = "missing signature";
+			return false;
+		}
 		byte[] signatureBytes;
 		try
 		{
-			signatureBytes = Convert.FromBase64String(signature);
+			signatureBytes = Convert.FromBase64String(signatureBase64);
 		}
 		catch (FormatException)
 		{
@@ -81,7 +98,7 @@ jqId95HwqaaEg6R+T6IDxAge+URTxYfKLreTrAz9ZYcOO40q8JEwACpjTw==
 
 		using ECDsa ecdsa = ECDsa.Create();
 		ecdsa.ImportFromPem(PublicKeyPem);
-		bool ok = ecdsa.VerifyData(message, signatureBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+		bool ok = ecdsa.VerifyData(data, signatureBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
 		if (!ok)
 		{
 			reason = "signature mismatch";
