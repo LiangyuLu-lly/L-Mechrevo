@@ -144,7 +144,7 @@ function lm_schema(PDO $pdo): void
     $pdo->exec(
         'CREATE TABLE IF NOT EXISTS logs (' .
         'id INTEGER PRIMARY KEY AUTOINCREMENT, received_at TEXT NOT NULL, install_id TEXT, version TEXT, batch TEXT UNIQUE, ' .
-        'bytes INTEGER, sha256 TEXT, body TEXT, body_blob BLOB, compressed INTEGER DEFAULT 0, stored_bytes INTEGER DEFAULT 0, ip_hash TEXT)'
+        'bytes INTEGER, sha256 TEXT, body TEXT, body_blob BLOB, compressed INTEGER DEFAULT 0, stored_bytes INTEGER DEFAULT 0, crashed INTEGER DEFAULT 0, ip_hash TEXT)'
     );
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_log_time ON logs(received_at)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS log_quota (day TEXT NOT NULL, install_id TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(day, install_id))');
@@ -152,6 +152,7 @@ function lm_schema(PDO $pdo): void
         'ALTER TABLE logs ADD COLUMN body_blob BLOB',
         'ALTER TABLE logs ADD COLUMN compressed INTEGER DEFAULT 0',
         'ALTER TABLE logs ADD COLUMN stored_bytes INTEGER DEFAULT 0',
+        'ALTER TABLE logs ADD COLUMN crashed INTEGER DEFAULT 0',
     ] as $migration) {
         try {
             $pdo->exec($migration);

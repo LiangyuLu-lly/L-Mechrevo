@@ -34,6 +34,7 @@ async function tick(){
     cards.innerHTML='';
     cards.appendChild(card('心跳总数', d.counts.heartbeats));
     cards.appendChild(card('日志批次', d.counts.logs));
+    cards.appendChild(card('崩溃日志', d.counts.crashes ?? 0));
     cards.appendChild(card('反馈', d.counts.feedback));
     cards.appendChild(card('诊断包', d.counts.diagnostics));
     cards.appendChild(card('磁盘可用', (d.disk_free/1024/1024/1024).toFixed(1)+' GB'));

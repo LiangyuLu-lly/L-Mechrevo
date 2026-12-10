@@ -14,6 +14,8 @@ $versions = $pdo->query("SELECT version, COUNT(*) AS c FROM heartbeats WHERE rec
 $models = $pdo->query("SELECT model, COUNT(*) AS c FROM heartbeats WHERE received_at >= datetime('now','-7 days') AND model != '' GROUP BY model ORDER BY c DESC LIMIT 12")->fetchAll();
 $gcu = $pdo->query("SELECT gcu, COUNT(*) AS c FROM heartbeats WHERE received_at >= datetime('now','-7 days') GROUP BY gcu")->fetchAll();
 $logs = $pdo->query('SELECT COUNT(*) AS c, COALESCE(SUM(bytes),0) AS b FROM logs')->fetch();
+$crashes = $pdo->query('SELECT COUNT(*) AS c FROM logs WHERE crashed = 1')->fetch();
+$recentCrash = $pdo->query('SELECT received_at, install_id, version, batch, bytes FROM logs WHERE crashed = 1 ORDER BY id DESC LIMIT 20')->fetchAll();
 $fb = $pdo->query('SELECT COUNT(*) AS c FROM feedback')->fetch();
 $diag = $pdo->query('SELECT COUNT(*) AS c FROM diagnostics')->fetch();
 $recentFb = $pdo->query('SELECT ticket, received_at, version, model, contact, substr(message,1,120) AS m, status FROM feedback ORDER BY id DESC LIMIT 20')->fetchAll();
@@ -25,6 +27,7 @@ $health = [
     'installs_all' => (int)($hbAll['u'] ?? 0),
     'logs' => (int)($logs['c'] ?? 0),
     'log_bytes' => (int)($logs['b'] ?? 0),
+    'crashes' => (int)($crashes['c'] ?? 0),
     'feedback' => (int)($fb['c'] ?? 0),
     'diagnostics' => (int)($diag['c'] ?? 0),
 ];
@@ -59,6 +62,7 @@ code{color:#9bd8ff}
   <div class="card">累计安装<b><?= h((string)$health['installs_all']) ?></b></div>
   <div class="card">日志批次数<b><?= h((string)$health['logs']) ?></b></div>
   <div class="card">日志字节<b><?= h(number_format($health['log_bytes'])) ?></b></div>
+  <div class="card">崩溃日志<b><?= h((string)$health['crashes']) ?></b></div>
   <div class="card">反馈<b><?= h((string)$health['feedback']) ?></b></div>
   <div class="card">诊断包<b><?= h((string)$health['diagnostics']) ?></b></div>
 </div>
@@ -76,6 +80,11 @@ code{color:#9bd8ff}
 <h2>近 7 天 GCU 分布</h2>
 <table><tr><th>GCU</th><th>心跳</th></tr>
 <?php foreach ($gcu as $row): ?><tr><td><?= h((string)$row['gcu']) ?></td><td><?= h((string)$row['c']) ?></td></tr><?php endforeach; ?>
+</table>
+
+<h2>最近崩溃日志</h2>
+<table><tr><th>时间</th><th>安装 ID</th><th>版本</th><th>批次</th><th>字节</th></tr>
+<?php foreach ($recentCrash as $row): ?><tr><td><?= h($row['received_at']) ?></td><td><code><?= h($row['install_id']) ?></code></td><td><?= h($row['version']) ?></td><td><code><?= h($row['batch']) ?></code></td><td><?= h((string)$row['bytes']) ?></td></tr><?php endforeach; ?>
 </table>
 
 <h2>最近反馈</h2>

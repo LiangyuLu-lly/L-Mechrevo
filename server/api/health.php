@@ -9,6 +9,7 @@ try {
     $pdo = lm_db();
     $hb = $pdo->query('SELECT COUNT(*) AS c FROM heartbeats')->fetch();
     $logs = $pdo->query('SELECT COUNT(*) AS c FROM logs')->fetch();
+    $crashes = $pdo->query('SELECT COUNT(*) AS c FROM logs WHERE crashed = 1')->fetch();
     $fb = $pdo->query('SELECT COUNT(*) AS c FROM feedback')->fetch();
     $diag = $pdo->query('SELECT COUNT(*) AS c FROM diagnostics')->fetch();
     lm_ok([
@@ -20,6 +21,7 @@ try {
         'counts' => [
             'heartbeats' => (int)($hb['c'] ?? 0),
             'logs' => (int)($logs['c'] ?? 0),
+            'crashes' => (int)($crashes['c'] ?? 0),
             'feedback' => (int)($fb['c'] ?? 0),
             'diagnostics' => (int)($diag['c'] ?? 0),
         ],

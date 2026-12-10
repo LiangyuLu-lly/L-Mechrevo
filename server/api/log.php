@@ -18,6 +18,7 @@ if (strlen($log) > 131072) {
 
 $bytes = strlen($log);
 $sha = strtoupper(hash('sha256', $log));
+$crashed = str_contains($log, '--- crash ---') ? 1 : 0;
 
 $installId = lm_text($data, 'id', 64);
 $quotaKey = $installId !== '' ? $installId : 'ip:' . lm_ip_hash();
@@ -29,8 +30,8 @@ if (lm_log_quota($quotaKey, 30)) {
     $stored = strlen($log) > 16384 ? substr($log, -16384) : $log;
     $blob = gzcompress($stored, 6);
     $stmt = $pdo->prepare(
-        'INSERT OR IGNORE INTO logs(received_at, install_id, version, batch, bytes, sha256, body, body_blob, compressed, stored_bytes, ip_hash) ' .
-        'VALUES(?,?,?,?,?,?,?,?,?,?,?)'
+        'INSERT OR IGNORE INTO logs(received_at, install_id, version, batch, bytes, sha256, body, body_blob, compressed, stored_bytes, crashed, ip_hash) ' .
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?,?)'
     );
     $stmt->bindValue(1, lm_now());
     $stmt->bindValue(2, $installId);
@@ -42,7 +43,8 @@ if (lm_log_quota($quotaKey, 30)) {
     $stmt->bindValue(8, $blob, PDO::PARAM_LOB);
     $stmt->bindValue(9, 1, PDO::PARAM_INT);
     $stmt->bindValue(10, strlen($stored), PDO::PARAM_INT);
-    $stmt->bindValue(11, lm_ip_hash());
+    $stmt->bindValue(11, $crashed, PDO::PARAM_INT);
+    $stmt->bindValue(12, lm_ip_hash());
     $stmt->execute();
 }
 

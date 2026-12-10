@@ -95,7 +95,8 @@ Add cron entries:
 - SSH: key-only, root login disabled, UFW 22/80/443, fail2ban.
 - TLS: Let's Encrypt certificate for `l-mechrevo.cn`, `www`, `stats`.
 - API rate limits are in the Nginx config; per-install log quota is in `log.php`.
-- Logs are compressed (tail 16 KiB) and kept 7 days; heartbeats 30 days.
+- Logs are compressed (tail 16 KiB) and kept 7 days; crash-marked batches are kept
+  30 days; heartbeats 30 days. The admin dashboard lists recent crash batches.
 - Backups are `sqlite3 .backup` + config tarball; copy them offsite regularly.
 - The database and uploads are never inside the web root.
 
