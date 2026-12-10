@@ -31,13 +31,16 @@ public class WaterCoolerBle : IDisposable
 
 	public const byte CmdFanRgb = 51;
 
-	public const byte PumpV11 = 0;
+	internal const int PumpCruiseProfile = 0;
 
-	public const byte PumpV12 = 1;
+	internal const int PumpTurboProfile = 2;
 
-	public const byte PumpV7 = 2;
-
-	public const byte PumpV8 = 3;
+	internal enum PumpMode
+	{
+		Off,
+		Cruise,
+		Turbo
+	}
 
 	public const byte RgbStatic = 0;
 
@@ -147,7 +150,7 @@ public class WaterCoolerBle : IDisposable
 
 	public bool SupportsFanLed => IsFanLedModel(ConnectedName, FirmwareVersion);
 
-	public int SavedPumpProfile => NormalizeProfile(AppConfig.Get("lc_pump_profile", -2), 2);
+	public int SavedPumpProfile => NormalizePumpProfile(AppConfig.Get("lc_pump_profile", ProfileUnset));
 
 	public int SavedFanProfile => NormalizeProfile(AppConfig.Get("lc_fan_profile", -2), 3);
 
@@ -841,14 +844,24 @@ public class WaterCoolerBle : IDisposable
 		}
 	}
 
-	public Task<bool> WriteFan(int dutyPercent)
+	public async Task<bool> WriteFan(int dutyPercent)
 	{
-		return WriteFrame(BuildFanFrame(dutyPercent));
+		bool ok = await WriteFrame(BuildFanFrame(dutyPercent)).ConfigureAwait(false);
+		if (ok)
+		{
+			_lastAutomaticFan = ProfileAutomatic;
+		}
+		return ok;
 	}
 
-	public Task<bool> WritePump(int dutyPercent, byte voltage)
+	internal async Task<bool> WritePumpAsync(PumpMode mode)
 	{
-		return WriteFrame(BuildPumpFrame(dutyPercent, voltage));
+		if (!await WriteFrame(BuildPumpFrame(mode)).ConfigureAwait(false))
+		{
+			return false;
+		}
+		_lastAutomaticPump = ProfileAutomatic;
+		return true;
 	}
 
 	public Task<bool> WriteHeadRgb(byte mode, byte r, byte g, byte b)
@@ -880,7 +893,8 @@ public class WaterCoolerBle : IDisposable
 
 	public async Task<bool> ApplyPumpProfileAsync(int profile, int temperatureC, bool persist = true)
 	{
-		if ((profile < -1 || profile > 3) ? true : false)
+		profile = NormalizePumpProfile(profile);
+		if (profile == ProfileUnset)
 		{
 			return false;
 		}
@@ -910,8 +924,8 @@ public class WaterCoolerBle : IDisposable
 			}
 			return true;
 		}
-		(int, byte) tuple = PumpSetting(effective);
-		bool flag = await WritePump(tuple.Item1, tuple.Item2);
+		PumpMode mode = effective == PumpTurboProfile ? PumpMode.Turbo : PumpMode.Cruise;
+		bool flag = await WriteFrame(BuildPumpFrame(mode)).ConfigureAwait(false);
 		if (flag)
 		{
 			_lastAutomaticPump = ((profile == -1) ? effective : (-1));
@@ -1053,7 +1067,15 @@ public class WaterCoolerBle : IDisposable
 
 	internal static int SelectAutomaticPumpProfile(int temperatureC, int current = -1)
 	{
-		return SelectAutomaticProfile(temperatureC, current, new int[4] { -2147483648, 46, 61, 76 });
+		int currentTier = NormalizePumpProfile(current) switch
+		{
+			PumpCruiseProfile => 0,
+			PumpTurboProfile => 1,
+			_ => -1
+		};
+		// 极速对应原最高档，沿用最高档的温度门槛。
+		int tier = SelectAutomaticProfile(temperatureC, currentTier, [int.MinValue, 76]);
+		return tier == 1 ? PumpTurboProfile : PumpCruiseProfile;
 	}
 
 	internal static int? SelectAutomaticPumpProfileIfUsable(int temperatureC, int current = -1)
@@ -1113,15 +1135,14 @@ public class WaterCoolerBle : IDisposable
 		return num;
 	}
 
-	internal static (int Duty, byte Voltage) PumpSetting(int profile)
+	internal static int NormalizePumpProfile(int profile)
 	{
 		return profile switch
 		{
-			0 => (Duty: 45, Voltage: (byte)2), 
-			1 => (Duty: 60, Voltage: (byte)3), 
-			2 => (Duty: 90, Voltage: (byte)0), 
-			3 => (Duty: 100, Voltage: (byte)1), 
-			_ => throw new ArgumentOutOfRangeException("profile"), 
+			-1 => -1,
+			0 or 1 => PumpCruiseProfile,
+			2 or 3 => PumpTurboProfile,
+			_ => ProfileUnset
 		};
 	}
 
@@ -1194,18 +1215,17 @@ public class WaterCoolerBle : IDisposable
 		return array;
 	}
 
-	internal static byte[] BuildPumpFrame(int dutyPercent, byte voltage)
+	internal static byte[] BuildPumpFrame(PumpMode mode)
 	{
-		if (voltage != 2 && voltage != 3 && voltage != 0 && voltage != 1)
+		(byte On, byte Voltage, byte Duty) fields = mode switch
 		{
-			throw new ArgumentOutOfRangeException("voltage");
-		}
-		int num = Math.Clamp(dutyPercent, 0, 100);
-		byte[] array = new byte[8] { 254, 28, 0, 0, 0, 0, 0, 239 };
-		array[2] = ((num > 0) ? ((byte)1) : ((byte)0));
-		array[3] = (byte)num;
-		array[4] = voltage;
-		return array;
+			PumpMode.Off => (0, 0, 0),
+			PumpMode.Cruise => (1, 7, 45),
+			// 极速档的占空比字段为 0，开关位仍保持启用。
+			PumpMode.Turbo => (1, 2, 0),
+			_ => throw new ArgumentOutOfRangeException(nameof(mode))
+		};
+		return [0xFE, CmdPump, fields.On, fields.Voltage, fields.Duty, 0, 0, 0xEF];
 	}
 
 	internal static byte[] BuildRgbFrame(byte command, bool on, byte mode, byte r, byte g, byte b)

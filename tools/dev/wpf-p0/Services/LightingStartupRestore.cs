@@ -53,8 +53,23 @@ internal static class LightingStartupRestore
                 return;
             }
             bool hidKeyboard = KeyboardChannelPolicy.IsHidKeyboard(hw);
-            // 单键 RGB 是帧流，等固件/GCU 稳定后再发；EC 单区只需等灯控初始化。
-            await Task.Delay(hidKeyboard ? 5000 : 3000).ConfigureAwait(false);
+            if (hidKeyboard)
+            {
+                // 设备一就绪就重放，不再固定干等 5 秒：每 200ms 试一次连接，最多 5 秒兜底。
+                for (int attempt = 0; attempt < 25; attempt++)
+                {
+                    if (WpfBackend.TryEnsureHidKeyboardReady())
+                    {
+                        break;
+                    }
+                    await Task.Delay(200).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                // EC 单区只需等灯控初始化。
+                await Task.Delay(3000).ConfigureAwait(false);
+            }
             await RestoreKeyboardAsync(hw).ConfigureAwait(false);
             await RestoreChannelAsync(hw, LightbarTopic, FeatureId.Lightbar, StripUiKey, WpfStrings.LightChannelLightbar).ConfigureAwait(false);
             await RestoreChannelAsync(hw, LogoTopic, FeatureId.LogoLight, LogoUiKey, WpfStrings.LightChannelLogo).ConfigureAwait(false);
@@ -85,7 +100,13 @@ internal static class LightingStartupRestore
         }
     }
 
-    private static async Task RestoreKeyboardAsync(MechrevoHw hw)
+    internal static bool HasExplicitKeyboardPowerIntent()
+        => LightingSettingsStore.TryLoad(KeyboardTopic, out LightChannelSettings saved) && saved.PowerExplicit;
+
+    internal static Task RestoreKeyboardAfterFirmwareWelcomeAsync(MechrevoHw hw)
+        => RestoreKeyboardAsync(hw, reconnectHidAfterPower: true);
+
+    internal static async Task RestoreKeyboardAsync(MechrevoHw hw, bool reconnectHidAfterPower = false)
     {
         if (!LightingSettingsStore.TryLoad(KeyboardTopic, out LightChannelSettings saved))
         {
@@ -109,6 +130,39 @@ internal static class LightingStartupRestore
         }
         if (KeyboardChannelPolicy.IsHidKeyboard(hw))
         {
+            // ⭐ 只发帧不会把背光点起来：固件键盘电源还关着的时候，灯要等手动拨一次开关才亮。
+            //    重放前按保存态先补一次电源，走与手动开关同一条路；NUC/UMI 键盘链路不动。
+            if (hw.IsNucUmiFamily != true)
+            {
+                bool powerOk = false;
+                bool powerAttempted = false;
+                if (WpfBackend.Service is { } kbdSvc)
+                {
+                    powerAttempted = true;
+                    try
+                    {
+                        powerOk = await kbdSvc.SetKeyboardPower(saved.PowerOn).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        Logger.WriteError("[light-restore] 键盘电源恢复异常：" + ex.GetType().Name + " " + ex.Message);
+                    }
+                }
+                Logger.WriteError("[light-restore] 键盘电源按保存状态恢复 on=" + saved.PowerOn + " ⇒ "
+                    + (!powerAttempted ? "未下发（键盘服务不可用）" : powerOk ? "已下发" : "未确认"));
+            }
+            if (saved.PowerOn && reconnectHidAfterPower && WpfBackend.rgb is { IsConnected: true } keyboard)
+            {
+                try
+                {
+                    bool reconnected = keyboard.ReconnectForResumeReplay(resumeMode: false);
+                    Logger.WriteError("[firmware-welcome] 电源恢复后重新打开 HID 键盘 ⇒ " + (reconnected ? "OK" : "FAIL"));
+                }
+                catch (Exception ex)
+                {
+                    Logger.WriteError("[firmware-welcome] HID 重连异常：" + ex.GetType().Name + "（继续重放保存设置）");
+                }
+            }
             bool hidOk = WpfBackend.ReapplySavedKeyboardRgb(saved.PowerOn, saved.Effect, saved.Light, saved.BrightnessPct);
             Logger.WriteError("[light-restore] 单键 RGB 按保存设置重放" + (hidOk ? "成功" : "失败（不重试）")
                 + "（效果=" + saved.Effect + " 亮度=" + saved.RestoreBrightnessPercent + "%"

@@ -184,7 +184,7 @@ internal static class FunctionVerifier
 		}
 		// 常驻电平位：状态以软件记忆为准。
 		// 这一位重启就丢，EC 回读只用来确认这次有没有落下，不能当状态。
-		if (MechrevoLite.Hardware.NucQuickSwitches.TryGetUsbChargeMemory(out bool usbSaved))
+		if (MechrevoLite.Hardware.TongfangEcQuickSwitches.TryGetUsbChargeMemory(out bool usbSaved))
 		{
 			return new bool?(usbSaved);
 		}

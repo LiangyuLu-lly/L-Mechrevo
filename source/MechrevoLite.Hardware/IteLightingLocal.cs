@@ -207,32 +207,37 @@ internal static class IteLightingLocal
         => TryApply(HingePid, 0, ControlHinge, BlankHinge, effect, on, brightness, speed, colorArgb, out detail);
 
     /// <summary>Logo：USB 7001 的 lettering 通道；没有 7001 时回退 7000。</summary>
-    internal static bool TryApplyLogo(string effect, bool on, int brightness, int speed, int colorArgb, out string detail)
+    /// <param name="save">固件保存位：0 = 只进内存（默认），1 = 写进固件，退出软件后仍保持。</param>
+    internal static bool TryApplyLogo(string effect, bool on, int brightness, int speed, int colorArgb, out string detail, int save = 0)
     {
         if (HasUsbDevice(LightbarPid, LightbarUsage))
         {
             return TryApply(LightbarPid, LightbarUsage, ControlLogo, BlankLogo,
-                effect, on, brightness, speed, colorArgb, out detail);
+                effect, on, brightness, speed, colorArgb, out detail, save);
         }
         if (HasUsbDevice(HingePid, 0))
         {
             return TryApply(HingePid, 0, ControlLogo, BlankLogo,
-                effect, on, brightness, speed, colorArgb, out detail);
+                effect, on, brightness, speed, colorArgb, out detail, save);
         }
         detail = "无 USB 7001/7000 Logo 通道";
         return false;
     }
 
     private static bool TryApply(ushort pid, ushort usage, byte control, byte blank,
-        string effect, bool on, int brightness, int speed, int colorArgb, out string detail)
+        string effect, bool on, int brightness, int speed, int colorArgb, out string detail, int save = 0)
     {
         detail = "";
         int effectId = MapEffect(effect);
         int light = Math.Clamp(brightness, 0, 4);
         int speedIndex = Math.Clamp(speed, 0, 4);
-        byte mappedEffect = MapActualEffect(effectId);
-        bool circular = effectId == 20 || mappedEffect is 3 or 4 or 14
-            || (mappedEffect == 2 && effectId == 20);
+        // 字母形 Logo 的效果号与灯带/铰链不同，只对 Logo 通道套用这套映射。
+        bool lettering = control == ControlLogo;
+        byte mappedEffect = MapActualEffect(effectId, lettering);
+        // 圈选：硬件自己循环出色的效果不写色包（写色包会把循环停掉）。
+        bool circular = lettering
+            ? effectId == 20 || mappedEffect is 3 or 4 or 9
+            : effectId == 20 || mappedEffect is 3 or 4 or 14;
         try
         {
             using HidDeviceWin? dev = FindDevice(pid, usage);
@@ -270,10 +275,13 @@ internal static class IteLightingLocal
                 dev.SetFeature(colorPacket);
                 System.Threading.Thread.Sleep(15);
             }
+            // 第 8 字节是方向位（字母形 Logo 固定 1），第 9 字节是固件保存位：默认 0 只进内存。
             byte[] packet =
             {
                 0, 8, control, mappedEffect, speedValue, lightValue,
-                circular ? (byte)8 : (byte)1, (byte)(mappedEffect == 3 ? 1 : 0), 0
+                circular ? (byte)8 : (byte)1,
+                lettering ? (byte)1 : (byte)(mappedEffect == 3 ? 1 : 0),
+                (byte)Math.Clamp(save, 0, 1)
             };
             bool ok = dev.SetFeature(packet);
             if (mappedEffect == 1)
@@ -334,16 +342,27 @@ internal static class IteLightingLocal
         };
     }
 
-    private static byte MapActualEffect(int effect)
+    private static byte MapActualEffect(int effect, bool lettering)
     {
+        if (!lettering)
+        {
+            return effect switch
+            {
+                20 => 2,
+                13 or 4 => 4,
+                12 or 6 => 6,
+                10 => 6,
+                9 => 3,
+                14 => 3,
+                _ => (byte)Math.Clamp(effect, 0, 255)
+            };
+        }
         return effect switch
         {
             20 => 2,
             13 or 4 => 4,
-            12 or 6 => 6,
-            10 => 6,
-            9 => 3,
-            14 => 3,
+            12 or 10 or 6 => 6,
+            9 => 9,
             _ => (byte)Math.Clamp(effect, 0, 255)
         };
     }

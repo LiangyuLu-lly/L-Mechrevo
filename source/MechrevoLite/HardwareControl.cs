@@ -581,6 +581,16 @@ public static class HardwareControl
 				{
 					int cpuPercent = Math.Clamp(rawCpu / 2, 0, 100);
 					int gpuPercent = Math.Clamp(rawGpu / 2, 0, 100);
+					// 风扇在转（实测 4800rpm）而占空比读数为 0：这是该寄存器瞬时无意义的读数，
+					// 保留上一次的有效值，否则界面会出现「4800 RPM · 0%」。
+					if (cpuPercent == 0 && mainRpm > 1500)
+					{
+						cpuPercent = -1;
+					}
+					if (gpuPercent == 0 && secondaryRpm > 1500)
+					{
+						gpuPercent = -1;
+					}
 					// 合理性校验：占空比与转速互相矛盾时不采信（该值的探测曾出现"0% 但 1870rpm"）。
 					if (!DutyMatchesRpm(cpuPercent, mainRpm))
 					{
@@ -1274,9 +1284,13 @@ public static class HardwareControl
 		if (preferLhmCpu)
 		{
 			celsius = lhmCelsius;
-			source = (lhmTier == LhmMonitor.CpuTemperatureTier.TctlTdie)
-				? "LHM/TctlTdie"
-				: (lhmTier == LhmMonitor.CpuTemperatureTier.Package ? "LHM/Package" : "LHM/Other");
+			source = lhmTier switch
+			{
+				LhmMonitor.CpuTemperatureTier.TctlTdie => "LHM/TctlTdie",
+				LhmMonitor.CpuTemperatureTier.Package => "LHM/Package",
+				LhmMonitor.CpuTemperatureTier.CoreMax => "LHM/CoreMax",
+				_ => "LHM/Other",
+			};
 		}
 		else if (vendorCelsius > 0)
 		{
@@ -1297,6 +1311,11 @@ public static class HardwareControl
 		{
 			celsius = lhmCelsius;
 			source = "LHM/Package";
+		}
+		else if (lhmCelsius > 0 && lhmTier == LhmMonitor.CpuTemperatureTier.CoreMax)
+		{
+			celsius = lhmCelsius;
+			source = "LHM/CoreMax";
 		}
 		else if (acpi > 0)
 		{
@@ -1388,6 +1407,8 @@ public static class HardwareControl
 			return "Tctl/Tdie";
 		case LhmMonitor.CpuTemperatureTier.Package:
 			return "Package";
+		case LhmMonitor.CpuTemperatureTier.CoreMax:
+			return "CoreMax";
 		case LhmMonitor.CpuTemperatureTier.Other:
 			return "其余";
 		case LhmMonitor.CpuTemperatureTier.Excluded:
@@ -1860,6 +1881,15 @@ public static class HardwareControl
 						+ " · 副扇(GPU)=" + (secondaryFanRpm >= 0 ? secondaryFanRpm + "rpm" : "读不到")
 						+ "（EC 为准，覆盖 GCU FanInfo）");
 					ApplyWujieFanDuty(hw, mainFanRpm, secondaryFanRpm);
+					// 悬浮窗读的是本地快照里的静态占空比：这里同步一次，否则只有主界面有百分比。
+					if (hw.CpuFanDuty >= 0)
+					{
+					    cpuFan = hw.CpuFanDuty;
+					}
+					if (hw.GpuFanDuty >= 0)
+					{
+					    gpuFan = hw.GpuFanDuty;
+					}
 				}
 				else
 				{

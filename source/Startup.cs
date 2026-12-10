@@ -641,7 +641,11 @@ public class Startup
 				Logger.WriteLine("Can't start elevated autostart registration.");
 				return false;
 			}
-			process.WaitForExit();
+			if (!process.WaitForExit(60_000))
+			{
+				Logger.WriteLine("Elevated autostart registration timed out.");
+				return false;
+			}
 			bool result = process.ExitCode == 0;
 			Logger.WriteLine("Elevated autostart registration exit=" + process.ExitCode);
 			return result;

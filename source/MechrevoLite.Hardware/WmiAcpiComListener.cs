@@ -2,11 +2,11 @@ using System;
 using System.Runtime.InteropServices;
 using MechrevoLite;
 
-namespace L_Mechrevo.WpfP0.Services;
+namespace MechrevoLite.Hardware;
 
 /// <summary>
 /// 直接走 COM 的 ACPI 事件流：半同步通知查询 + 带超时的逐条取事件。
-/// 与第三方控制台使用的取事件方式一致（只读，不改任何硬件）。
+
 /// </summary>
 internal sealed class WmiAcpiComListener : IDisposable
 {

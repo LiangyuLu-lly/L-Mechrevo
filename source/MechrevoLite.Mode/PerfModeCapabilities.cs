@@ -65,7 +65,8 @@ public sealed record PerfModeCapabilities
 		// 无界 APU / 星耀 AMD 都只在「SMU 自定义」链路开放；星耀走独立窄判据，
 		// 不改 WujieSmuApu 语义（无界专属风扇EC/限充/键盘不会因此打开）。
 		bool xingyaoApu = !wujieApu && !usesBaolongda && MechrevoLite.Hardware.WujieSmuGate.IsXingyaoAmdApu();
-		return (usesBaolongda && isBaolongda30Series && smuReady) || (wujieApu && smuReady) || (xingyaoApu && smuReady);
+		bool declaredSmu = MechrevoLite.Hardware.CustomModeRoute.DeclaredSmu;
+return (usesBaolongda && (isBaolongda30Series || declaredSmu) && smuReady) || (wujieApu && smuReady) || (xingyaoApu && smuReady);
 	}
 	// ⇒ 厂商 MQTT）**必然失败**；而它其实有另一条可用通路
 	public bool SupportsDirectGpuOverclock { get; init; }

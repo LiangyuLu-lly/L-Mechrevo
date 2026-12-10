@@ -37,6 +37,14 @@ internal static class FanCurveTarget
 
 	internal static bool IsGcuConnected => Hw?.IsGcuConnected == true;
 
+	internal static bool ShowGpuCurve => FanCurveReader.ShowGpuCurve(Hw);
+	internal static bool UsesFixedPoints => EcFanFivePoint.InUse;
+	internal static bool TryReadFixedPoints(out int[] duties, out int count) => FanCurveReader.TryReadFixedPoints(out duties, out count);
+	internal static (bool Available, bool On, bool Connected, bool Reported) ReadRespective() => FanCurveReader.ReadRespective(Kind, Hw);
+	internal static bool CanSetRespective => Hw != null && WpfBackend.Service != null;
+	internal static bool RespectiveOn => Hw?.FanRespective == true;
+	internal static Task<bool> SetRespectiveAsync(bool on) => WpfBackend.Service?.SwitchFanRespective(on) ?? Task.FromResult(false);
+
 	/// <summary>该机是否有任何可用的曲线后端（固件/EC/本机闭环）。</summary>
 	internal static bool LegacyFanCurve => Hw != null
 		&& (Hw.IsGcuConnected || Hw.UsesBaolongda || Hw.WujieSmuApu || Hw.IsNucUmiFamily

@@ -26,6 +26,18 @@ internal static class ChargeGatePin
         {
             try
             {
+                // 无界这类机型：0x7C3 保持 4 期间 Fn 功能键会错乱，写回 7 立即恢复（实测）；
+                // 钉住会让它一直停在 4，所以这些机型默认不钉住；临时开闸那一次就足以把充电限住，不需要长期保持。
+                // （wujie_allow_gate_pin=1 可强制打开，仅供调试）。
+                				// 老同方机型（只写上限那一类）同样不钉住：长期开闸有损坏电池的风险（CVE-2026-64143）。
+				if (MechrevoLite.Hardware.EcChargeLimit.UpperOnly)
+				{
+				    return false;
+				}
+if (IsWujieLike() && MechrevoLite.AppConfig.Get("wujie_allow_gate_pin", 0) == 0)
+                {
+                    return false;
+                }
                 return MechrevoLite.AppConfig.Get(ConfigKey, 0) != 0;
             }
             catch
@@ -84,6 +96,33 @@ internal static class ChargeGatePin
     }
 
     /// <summary>钉住门控时调用：记下原始值与目标百分比，供关闭开关后还原、供心跳核对。</summary>
+    /// <summary>机型身份里带「无界」/WUJIE。</summary>
+    internal static bool IsWujieLike()
+    {
+        try
+        {
+            var caps = MechrevoLite.Contracts.MechrevoDeviceCapabilities.Current;
+            string text = ((caps.Model ?? string.Empty) + "|" + (caps.BaseboardProduct ?? string.Empty)
+                + "|" + (caps.SystemFamily ?? string.Empty) + "|" + (caps.SystemSku ?? string.Empty)).ToUpperInvariant();
+            return text.Contains("WUJIE") || text.Contains("无界");
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>启动时调用：开关已关但上次还留着钉住状态 ⇒ 立刻把门控写回原值。</summary>
+    internal static void ReleaseIfDisabled()
+    {
+        if (Enabled || !IsPinnedByUs)
+        {
+            return;
+        }
+        Logger.WriteError("[charge-gate] 钉住开关为关但上次留有钉住状态 ⇒ 启动即还原门控");
+        TryReleaseNow();
+    }
+
     internal static void MarkPinned(int originalValue, int targetPercent)
     {
         try

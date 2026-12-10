@@ -24,7 +24,7 @@
                 <Button Content="激进" Style="{StaticResource FlatButton}" Click="PresetAggressive_Click" Margin="0,0,8,0" />
                 <Button Content="线性" Style="{StaticResource FlatButton}" Click="PresetLinear_Click" />
             </StackPanel>
-            <Grid Margin="0,2,0,8">
+            <Grid Margin="0,2,0,8" ToolTip="曲线控制时，低于启泵温度会停泵。">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />

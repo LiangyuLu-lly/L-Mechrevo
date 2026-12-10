@@ -1840,6 +1840,21 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 
 	public int OperatingMode { get; private set; } = -1;
 
+	/// <summary>
+	/// EC 直连模式下用 EC 回读的档位回填：该通路没有 GCU 状态包，字段不填就会一直是 -1，
+	/// 档位对账和界面都会读成「未知」。
+	/// </summary>
+	internal void NoteEcOperatingMode(int mode)
+	{
+		if (mode < 0 || mode > 3 || OperatingMode == mode)
+		{
+			return;
+		}
+		int previous = OperatingMode;
+		OperatingMode = mode;
+		Logger.WriteLine($"[perfmode] EC 回读档位 ⇒ OperatingMode {previous}->{mode}");
+	}
+
 	public int Pl1 { get; private set; }
 
 	public int Pl2 { get; private set; }
@@ -2493,8 +2508,14 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			{
 				await Task.Delay(5000).ConfigureAwait(continueOnCapturedContext: false);
 				SyncEcFanBoostState();
+				// EC 直连：开机先用 EC 回读把档位补上，否则档位对账读到 -1 会每次重放。
+				if (GcuEcMode.IsEcMode && !IsGcuConnected && GcuEcExperimental.TryReadVisualMode(out int ecModeAtBoot))
+				{
+					NoteEcOperatingMode(ecModeAtBoot);
+				}
 				TongfangEcQuickSwitches.ApplyPersistedUsbCharge(this);
 				TongfangEcQuickSwitches.ApplyPersistedFnLock(this);
+				TongfangEcQuickSwitches.ApplyPersistedAcRecovery(this);
 			}
 			catch (Exception ex)
 			{
@@ -5388,6 +5409,16 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	/// </summary>
 	/// <summary>⭐ 软件强冷是否处于开启态（⭐ 崩溃/重启后据此恢复曲线）✅</summary>
 	private static volatile bool _fanBoostActive;
+	private static int _fanBoostStopRequested;
+	private static volatile bool _fanBoostReleasePending;
+	private const int FanBoostReleaseMaxAttempts = 3;
+	private const int FanBoostReassertMs = 2500;
+	private const int FanBoostReassertBackoffMs = 5000;
+	private static int _fanBoostUnits;
+	private long _fanBoostNextReassertTick;
+	private int _fanBoostReassertFailures;
+	private int _fanBoostReleaseAttempts;
+	private long _fanBoostNextReleaseTick;
 
 	/// <summary>⭐ 强冷前的曲线快照（关闭时原样恢复）✅</summary>
 	private static BaolongdaFanCurveSettings _fanBoostSavedCurve;
@@ -5615,7 +5646,9 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	/// <summary>⭐ 最近一次只读验证结论（⭐ UI 说明行/日志用）✅</summary>
 	internal static string FanCurveVerifyNote => _fanCurveVerifyNote;
 
-	internal static bool FanBoostActive => _fanBoostActive;
+	internal static bool FanBoostActive => _fanBoostActive && !FanBoostReleasePending;
+
+	internal static bool FanBoostReleasePending => _fanBoostReleasePending || Volatile.Read(ref _fanBoostStopRequested) != 0;
 	// ③ 读功能号 13 **回读确认转速真的上去了**（ 给风扇起转时间，多次采样）④ 关闭时恢复强冷前的曲线并重启闭环
 	private bool TryApplyIntelMsrPowerLimit(bool enable, int pl1Watts, int pl2Watts, int tempWallC, out bool confirmed)
 	{
@@ -5709,273 +5742,258 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 	/// 强冷「通道自证」：写后的目标/掩码、解锁位、固件手动位与实测转速压成一行，按判定结果去重（只读）。
 	/// <para>目的：让诊断包一句话回答「EC 写入到底生效没有」，不再靠猜。</para>
 	/// </summary>
-	private void LogFanBoostChannelEvidence(int baselineRpm, int peakRpm, bool noSpeedChange)
-	{
-		string state = noSpeedChange ? "写入成功但转速无变化" : "转速有响应";
-		try
-		{
-			string regs = ReadFanBoostRegisterSnapshot();
-			string manual = ReadFanManualSwitchSnapshot();
-			if (Logger.TryMarkChanged("fan-boost-channel", state + "|" + regs + "|" + manual))
-			{
-				Logger.WriteError("[fan] 强冷通道 · 判定=" + state
-					+ " · 基线=" + baselineRpm + "/峰值=" + peakRpm + " RPM"
-					+ " · " + regs + " · " + manual
-					+ " · 通道=" + FanWriter.ChannelName(FanWriter.PreferredChannel));
-			}
-		}
-		catch (Exception ex)
-		{
-			Logger.WriteLineIfChanged("fan-boost-channel-ex", "[fan] 强冷通道取证异常：" + ex.GetType().Name + " " + ex.Message);
-		}
-	}
-
-	/// <summary>只读：强冷相关的四个寄存器现值（0x1060 解锁位 / 0xC83C / 0xC83D / 0xB20 掩码）。</summary>
-	private static string ReadFanBoostRegisterSnapshot()
-	{
-		string unlock = "读不到";
-		if (EcLpcIo.TryReadByte(0x1060, out int u1)) { unlock = "0x" + u1.ToString("X2"); }
-		else if (EcPortIo.TryReadByte(0x1060, out int u2)) { unlock = "0x" + u2.ToString("X2"); }
-		string fan1 = "读不到";
-		string fan2 = "读不到";
-		string mask = "读不到";
-		if (BaolongdaVendorEc.TryReadByte(0xC83C, out byte v1)) { fan1 = v1.ToString(); }
-		if (BaolongdaVendorEc.TryReadByte(0xC83D, out byte v2)) { fan2 = v2.ToString(); }
-		if (BaolongdaVendorEc.TryReadByte(0xB20, out byte vm)) { mask = "0x" + vm.ToString("X2"); }
-		return "0x1060=" + unlock + " · 0xC83C=" + fan1 + " · 0xC83D=" + fan2 + " · 0xB20=" + mask;
-	}
-
-	/// <summary>只读：固件侧手动开关/手动目标（功能号 20/21）当下报的值。</summary>
-	private string ReadFanManualSwitchSnapshot()
-	{
-		BaolongdaWmi wmi = _baolongda?.Wmi;
-		if (wmi == null)
-		{
-			return "功能号20/21=读不到（WMI 未就绪）";
-		}
-		return "功能号20=" + ReadFanManualValue(wmi, BaolongdaWmi.Function.MaxFanSpeedSwitch)
-			+ " · 功能号21=" + ReadFanManualValue(wmi, BaolongdaWmi.Function.MaxFanSpeed);
-	}
-
-	/// <summary>只读：功能号 20/21 返回体里 [4]=通道 · [5]=该通道的值（只报固件当下给的那一路）。</summary>
-	private static string ReadFanManualValue(BaolongdaWmi wmi, BaolongdaWmi.Function function)
-	{
-		try
-		{
-			if (!wmi.TryReadRawOutData(function, out byte[] data) || data.Length <= 5)
-			{
-				return "读不到";
-			}
-			return data[5] + "（通道=" + data[4] + "）";
-		}
-		catch (Exception ex)
-		{
-			return "读异常(" + ex.GetType().Name + ")";
-		}
-	}
-
 	internal bool TrySetFanBoostViaBackend(bool on, out bool confirmed)
 	{
+		if (!UsesBaolongda)
+		{
+			confirmed = false;
+			return false;
+		}
+		if (!on)
+		{
+			Interlocked.Exchange(ref _fanBoostStopRequested, 1);
+		}
+		if (!Monitor.TryEnter(_fanCurveIoGate, 1000))
+		{
+			confirmed = false;
+			Logger.WriteLine(on ? "[fan] 强冷：有风扇操作正在处理" : "[fan] 强冷：关闭请求已登记，等待当前操作结束");
+			return true;
+		}
+		try
+		{
+			return SetBaolongdaFanBoost(on, out confirmed);
+		}
+		finally
+		{
+			Monitor.Exit(_fanCurveIoGate);
+		}
+	}
+
+	private bool SetBaolongdaFanBoost(bool on, out bool confirmed)
+	{
 		confirmed = false;
-		// 声明表说本机没有这条路（例如该模具强冷通道未验证）⇒ 直接拒绝，不碰任何 EC。
+		if (!on)
+		{
+			confirmed = !FanBoostReleasePending || TryReleaseBaolongdaFanBoost(onlyIfOwned: false);
+			return true;
+		}
+		if (FanBoostReleasePending)
+		{
+			Interlocked.Exchange(ref _fanBoostStopRequested, 1);
+			TryReleaseBaolongdaFanBoost(onlyIfOwned: false);
+			return true;
+		}
 		if (MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox"))
 		{
 			Logger.WriteError("[fan] 强冷：声明表判为不可用 ⇒ 拒绝写入（未碰 EC）");
 			return true;
 		}
-		if (!UsesBaolongda)
-		{
-			return false;
-		}
-		// 宝龙达：允许 FanWriter 优先走厂商驱动 EC 通道（内嵌驱动，0x2E/0x2F 间接窗口）。
-		MechrevoLite.Hardware.FanWriter.EnableVendorChannel();
-		// 重复开强冷：保留第一次的快照，避免用“已停用曲线”覆盖快照。
-		if (on && _fanBoostActive)
+		if (_fanBoostActive)
 		{
 			confirmed = true;
 			return true;
 		}
-		if (on)
+		// ⭐⭐ 2026-10-18（回归修复 · 本机「宝龙达强冷点不了，点一下闪一下」）：
+		//   懒加载改造后「点强冷」这条路径**漏了** `EnsureFanCurveReady()` ⇒ EC 通道没打开 ⇒
+		//   `FanWriter` 写入直接失败（日志 `通道=None` / `读 3 次仅成功 0 次`）⇒ 乐观勾选又被回滚 = "闪一下"。
+		//   ⇒ ⭐ 每次开强冷前先做一次闸门/通道就绪（进程内缓存，幂等，纯只读探测）✅
+		EnsureFanCurveReady();
+		// 2026-10-18（诊断包实证：本机 EC 读 0/3 成功、`通道=None`）：根因常是 **PawnIO 未安装**
+		//   （EC 写入靠 PawnIO 模块；WMI 转速读取不需要它，所以"能看转速却点不了强冷"）。
+		//   ⇒ 这里先探一次，缺失时如实提示用户去装，而不是只报"EC 写入失败"。
+		// 宝龙达模具走厂商 EC 窗口时不依赖 PawnIO，只有两条通道都不可用才提示。
+		if (!PawnIO.RyzenSmuService.IsPawnInstalled() && !BaolongdaVendorEc.EnsureReady())
 		{
-			// ⭐⭐ 2026-10-18（回归修复 · 本机「宝龙达强冷点不了，点一下闪一下」）：
-			//   懒加载改造后「点强冷」这条路径**漏了** `EnsureFanCurveReady()` ⇒ EC 通道没打开 ⇒
-			//   `FanWriter` 写入直接失败（日志 `通道=None` / `读 3 次仅成功 0 次`）⇒ 乐观勾选又被回滚 = "闪一下"。
-			//   ⇒ ⭐ 每次开强冷前先做一次闸门/通道就绪（进程内缓存，幂等，纯只读探测）✅
-			EnsureFanCurveReady();
-			// 2026-10-18（诊断包实证：本机 EC 读 0/3 成功、`通道=None`）：根因常是 **PawnIO 未安装**
-			//   （EC 写入靠 PawnIO 模块；WMI 转速读取不需要它，所以"能看转速却点不了强冷"）。
-			//   ⇒ 这里先探一次，缺失时如实提示用户去装，而不是只报"EC 写入失败"。
-			if (!PawnIO.RyzenSmuService.IsPawnInstalled())
-			{
-				// 是否真的成功由后面的 FanWriter 写入/回读决定，失败再回滚。
-				Logger.WriteError("[fan] PawnIO 驱动未安装 ⇒ EC 写入会失败，请安装后再试");
-			}
-			// ⭐⭐ 2026-10-18（本机：30/40 系均已实测可用 ⇒ 删除闸门）：⭐ 强冷直接走 `FanWriter`（无需 cfg 验证）✅
-			//   ⚠️ 仍保留：EC 写失败回滚、单次写、13 轮询确认、交回固件安全顺序 ✅
-			_fanBoostSavedCurve = LoadBaolongdaFanCurve();
-			_fanBoostSavedCurveModeId = _fanCurveModeId;
-			_fanBoostActive = true;
-			ResetBaolongdaFanCurveSmoothing();
-			if (_fanBoostSavedCurve != null && _fanBoostSavedCurve.Enabled)
-			{
-				// 只把该档存档标成暂停，不能走 Save 的“关闭即交回”分支（那会清掉强冷状态/快照）。
-				SaveBaolongdaFanCurveOnly(_fanBoostSavedCurveModeId, CloneCurve(_fanBoostSavedCurve, enabled: false));
-			}
-			int baselineRpm = 0;
-			// 13 号功能号偶发读空会让「相对基线上升」这条判据直接失效 ⇒ 最多重试 3 次（间隔 250 ms），
-			// 仍然读不到就按 0 处理（保持既有语义：只认能读到的转速）。
-			for (int attempt = 0; attempt < 3; attempt++)
-			{
-				if (TryReadFanSpeedsViaBackend(out int preFirst, out int preSecond))
-				{
-					baselineRpm = Math.Max(preFirst, preSecond);
-					if (baselineRpm > 0)
-					{
-						break;
-					}
-				}
-				if (attempt < 2)
-				{
-					Thread.Sleep(250);
-				}
-			}
-			int units = (DgpuGeneration == DgpuGenerationKind.Gen30)
-				? BaolongdaProfile.FanTrueMaxUnits30Series
-				: BaolongdaProfile.FanTrueMaxUnits40Series;
-			units = Math.Clamp(units, 1, BaolongdaProfile.FanManualMaxUnits100Rpm);
-			// 强冷不走 ACPI-EC：那条路在本模具上常写不进去（0xC83C 回读 0）却报成功。
-			bool targetsOk = FanWriter.TrySetFanTargetsForBoost(units, units, out string targetDetail);
-			string maskDetail = "未写（目标写入失败）";
-			bool maskOk = false;
-			if (targetsOk)
-			{
-				maskOk = FanWriter.TrySetManualMaskForBoost(true, true, out maskDetail);
-			}
-			// 0.293.5.1 基线：EC 目标/掩码失败即回滚交回固件，不把 0x751（NUC 寄存器）写到宝龙达。
-			if (!targetsOk || !maskOk)
-			{
-				Logger.WriteError("[fan] 强冷：EC 目标/掩码写入失败 ⇒ 按基线回滚 · "
-					+ targetDetail + " · " + maskDetail);
-			}
-			// ⭐⭐ 2026-10-18（本机诊断包 · 强冷已写入但确认太急）：⭐ 3900→6000 RPM 需要更久 ⇒
-			//   改为**最多 10 s 轮询**（每 500 ms 读一次功能号 13，取**最大值**），满足任一条件即确认：
-			//   ① 峰值 ≥ 目标×90%  ② 峰值 ≥ 原值×1.15；⛔ 轮询期间**不再写**（只读 13）✅
-			bool readOk = false;
-			int peakRpm = baselineRpm;
-			long boostStart = Environment.TickCount64;
-			if (targetsOk && maskOk)
-			{
-				while (Environment.TickCount64 - boostStart <= 10000)
-				{
-					Thread.Sleep(500);
-					if (!TryReadFanSpeedsViaBackend(out int pollFirst, out int pollSecond))
-					{
-						continue;
-					}
-					readOk = true;
-					peakRpm = Math.Max(peakRpm, Math.Max(pollFirst, pollSecond));
-					bool targetReached = peakRpm >= units * 100 * 9 / 10;
-					bool improvedEnough = baselineRpm > 0 && peakRpm >= baselineRpm * 115 / 100;
-					if (targetReached || improvedEnough)
-					{
-						break;
-					}
-				}
-			}
-			double waitedSeconds = Math.Max(0, Environment.TickCount64 - boostStart) / 1000.0;
-			// 判据（要求）：目标与接管位真的写进 EC 并回读一致 ⇒ 就算"已开启"。
-			// 宝龙达爬转速慢，写对之后转速会自己爬上来，⛔ 不拿瞬时转速当开关判据。
-			bool writeAccepted = targetsOk && maskOk;
-			bool reached = writeAccepted;
-			confirmed = reached;
-			// ⭐ 日志格式（要求）：`[fan] 强冷：写 20→… · 目标=6000 · 实测峰值=… RPM（等待 6.5s）⇒ 确认=True/False`
-			Logger.WriteLine($"[fan] 强冷：写 EC→{units}（0xC83C/0xC83D={units} x100RPM · 0xB20=0x0A · 通道={FanWriter.ChannelName(FanWriter.PreferredChannel)}）"
-				+ $" · 目标={units * 100} · 实测峰值={peakRpm} RPM（等待 {waitedSeconds:0.0}s）⇒ 确认={confirmed}"
-				+ ((!targetsOk || !maskOk)
-					? "（⛔ EC 未写入：通道/写入失败，见下一行回滚详情）"
-					: (peakRpm >= units * 100 * 9 / 10 ? "" : "（写入已被 EC 接受，转速会自行爬升）")
-						+ (readOk ? "" : " · 转速回读失败（本次只按写入判定）")));
-			// 写入被 EC 接受（回读一致）却完全没推动转速 ⇒ 记一行「通道自证」，
-			// 把寄存器、固件手动位、实测转速摆在一起，下一份诊断包可直接定性通道是否真的生效。
-			bool noSpeedChange = !reached && baselineRpm > 0 && peakRpm <= baselineRpm * 105 / 100;
-			LogFanBoostChannelEvidence(baselineRpm, peakRpm, noSpeedChange);
-			if (!targetsOk || !maskOk)
-			{
-				FanWriter.TryReleaseToFirmware(out string releaseDetail);
-				_fanBoostActive = false;
-				FanBoost = false;
-				QuickSwitches["fanboost"] = false;
-				confirmed = false;
-				Logger.WriteError("[fan] ⚠️ 强冷：EC 写入失败 ⇒ 已回滚（交回固件）· " + releaseDetail);
-				// 开强冷前若临时关掉了软件曲线，这里必须恢复快照；否则一次失败会把用户的曲线永久停用。
-				BaolongdaFanCurveSettings rollbackCurve = _fanBoostSavedCurve;
-				string rollbackModeId = _fanBoostSavedCurveModeId;
-				_fanBoostSavedCurve = null;
-				_fanBoostSavedCurveModeId = null;
-				if (rollbackCurve != null && rollbackCurve.Enabled && !rollbackCurve.IsUnreadableArchive)
-				{
-					bool curveRestored = SaveBaolongdaFanCurve(rollbackModeId, rollbackCurve);
-					Logger.WriteError("[fan] 强冷：失败回滚 ⇒ 恢复强冷前曲线"
-						+ $"（enabled={rollbackCurve.Enabled} · 联动={rollbackCurve.SyncEnabled}）ok={curveRestored}");
-				}
-			}
-			else if (noSpeedChange)
-			{
-				// 掩码/目标回读一致，但风扇一点没动 ⇒ 本机 EC 接管实际没建立：
-				// 立刻交回固件，不把 0xB20 掩码和 60 档留在机器上让固件以为还在被接管。
-				bool releasedNoChange = FanWriter.TryReleaseToFirmware(out string releaseNoChange);
-				_fanBoostActive = false;
-				FanBoost = false;
-				QuickSwitches["fanboost"] = false;
-				confirmed = false;
-				Logger.WriteError("[fan] ⚠️ 强冷：写入成功但转速无变化（" + baselineRpm + " → " + peakRpm + " RPM）"
-					+ "⇒ 判定本机 EC 接管未生效，已交回固件（ok=" + releasedNoChange + "）· " + releaseNoChange);
-				BaolongdaFanCurveSettings noChangeCurve = _fanBoostSavedCurve;
-				string noChangeModeId = _fanBoostSavedCurveModeId;
-				_fanBoostSavedCurve = null;
-				_fanBoostSavedCurveModeId = null;
-				if (noChangeCurve != null && noChangeCurve.Enabled && !noChangeCurve.IsUnreadableArchive)
-				{
-					bool curveRestoredNoChange = SaveBaolongdaFanCurve(noChangeModeId, noChangeCurve);
-					Logger.WriteError("[fan] 强冷：无变化回滚 ⇒ 恢复强冷前曲线（enabled=" + noChangeCurve.Enabled + "）ok=" + curveRestoredNoChange);
-				}
-			}
-			// 状态回读判据统一：宝龙达本地通道不经过 WMI 状态包，这里补写一份，
-			// 否则快捷开关/功能自检读到的永远是"未开启"。
-			FanBoost = targetsOk && maskOk && !noSpeedChange;
-			QuickSwitches["fanboost"] = FanBoost;
-			return targetsOk && maskOk;
+			// 是否真的成功由后面的 FanWriter 写入/回读决定，失败再回滚。
+			Logger.WriteError("[fan] PawnIO 驱动未安装且厂商 EC 通道不可用 ⇒ EC 写入会失败，请安装后再试");
 		}
-		// 关闭：恢复快照（含 Enabled 状态）
-		bool released = FanWriter.TryReleaseToFirmware(out string releaseOnOff);
+		// ⭐⭐ 2026-10-18（本机：30/40 系均已实测可用 ⇒ 删除闸门）：⭐ 强冷直接走 `FanWriter`（无需 cfg 验证）✅
+		//   ⚠️ 仍保留：EC 写失败回滚、单次写、13 轮询确认、交回固件安全顺序 ✅
+		_fanBoostSavedCurve = LoadBaolongdaFanCurve();
+		_fanBoostSavedCurveModeId = _fanCurveModeId;
+		ResetBaolongdaFanCurveSmoothing();
+		if (_fanBoostSavedCurve != null && _fanBoostSavedCurve.Enabled)
+		{
+			SaveBaolongdaFanCurveOnly(_fanBoostSavedCurveModeId, CloneCurve(_fanBoostSavedCurve, enabled: false));
+		}
+		int baselineFirst = -1;
+		int baselineSecond = -1;
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			if (TryReadFanSpeedsViaBackend(out baselineFirst, out baselineSecond))
+			{
+				break;
+			}
+			baselineFirst = baselineSecond = -1;
+			if (attempt < 2)
+			{
+				Thread.Sleep(250);
+			}
+		}
+		int units = DgpuGeneration == DgpuGenerationKind.Gen30
+			? BaolongdaProfile.FanTrueMaxUnits30Series
+			: BaolongdaProfile.FanTrueMaxUnits40Series;
+		units = Math.Clamp(units, 1, BaolongdaProfile.FanManualMaxUnits100Rpm);
+		int targetRpm = units * 100;
+		if (FanBoostReleasePending)
+		{
+			TryReleaseBaolongdaFanBoost(onlyIfOwned: false);
+			return true;
+		}
+		FanApplyResult applyResult = FanWriter.ApplyManualTargets(units, units, out string ecDetail, forBoost: true);
+		bool takeoverVerified = applyResult == FanApplyResult.TakeoverVerified;
+		bool sampled = false;
+		int peakFirst = -1;
+		int peakSecond = -1;
+		long start = Environment.TickCount64;
+		if (applyResult != FanApplyResult.Failed)
+		{
+			// 升速慢的机型要给足时间；一旦有响应就立刻返回，不必等满窗口。
+			int timeoutMs = takeoverVerified ? 20_000 : 30_000;
+			var response = new BaolongdaFanBoostResponse(targetRpm, baselineFirst, baselineSecond, takeoverVerified);
+			while (!FanBoostReleasePending && Environment.TickCount64 - start < timeoutMs)
+			{
+				Thread.Sleep(500);
+				if (FanBoostReleasePending)
+				{
+					break;
+				}
+				bool readOk = TryReadFanSpeedsViaBackend(out int first, out int second);
+				if (readOk)
+				{
+					sampled = true;
+					peakFirst = Math.Max(peakFirst, first);
+					peakSecond = Math.Max(peakSecond, second);
+				}
+				if (response.Observe(readOk, first, second))
+				{
+					confirmed = true;
+					break;
+				}
+			}
+		}
+		bool stopRequested = FanBoostReleasePending;
+		confirmed = confirmed && !stopRequested;
+		string result = stopRequested ? "收到关闭请求" : confirmed ? "双路转速已响应" : applyResult == FanApplyResult.Failed
+			? "EC 下发失败" : sampled ? "EC 未响应（转速无抬升）" : "未取得转速采样";
+		double waitedSeconds = (Environment.TickCount64 - start) / 1000.0;
+		Logger.WriteLine($"[fan] 强冷：{result} · 目标={targetRpm} RPM · {ecDetail}"
+			+ $" · 基线={baselineFirst}/{baselineSecond} · 峰值={peakFirst}/{peakSecond} RPM · 观察={waitedSeconds:0.0}s");
+		if (confirmed)
+		{
+			_fanBoostActive = true;
+			FanBoost = true;
+			QuickSwitches["fanboost"] = true;
+			_fanBoostUnits = units;
+			_fanBoostReassertFailures = 0;
+			_fanBoostNextReassertTick = Environment.TickCount64 + FanBoostReassertMs;
+			return true;
+		}
+		bool rolledBack = TryReleaseBaolongdaFanBoost(onlyIfOwned: !stopRequested);
+		Logger.WriteLine("[fan] 强冷：停止尝试 · 交回确认=" + rolledBack);
+		return true;
+	}
+
+	/// <summary>有界重试交回：切档/退出时不依赖后续节拍。</summary>
+	internal bool ReleaseFanBoostForExit(int attempts = 3)
+	{
+		bool released = false;
+		for (int i = 0; i < Math.Max(1, attempts); i++)
+		{
+			released = TryReleaseBaolongdaFanBoost(onlyIfOwned: false);
+			if (released)
+			{
+				break;
+			}
+			Thread.Sleep(200);
+		}
+		Logger.WriteLine("[fan] 强冷交回 · 尝试 " + attempts + " 次 · 确认=" + released + " · 待重试=" + FanBoostReleasePending);
+		return released;
+	}
+
+	private bool TryReleaseBaolongdaFanBoost(bool onlyIfOwned)
+	{
+		_fanBoostReleasePending = true;
+		if (Interlocked.Exchange(ref _fanBoostStopRequested, 0) != 0)
+		{
+			_fanBoostReleaseAttempts = 0;
+		}
+		_fanBoostActive = false;
 		FanBoost = false;
 		QuickSwitches["fanboost"] = false;
-		// 0.293.5.1 关闭路径只交回固件，不再写 WMI 20/21；
-		// 这两条 WMI 写在部分宝龙达机型会卡住，导致“强冷关不掉”。
-		_fanBoostActive = false;
-		// ⭐ 强冷结束 ⇒ 平滑状态清零（⭐ 让恢复后的闭环从真实温度重新收敛，⛔ 不沿用强冷前的旧平滑值）
+		_fanCurveArmed = false;
+		if (_fanBoostReleaseAttempts == 0)
+		{
+			ClearRememberedFanBoost();
+		}
+		_fanBoostUnits = 0;
+		_fanBoostReassertFailures = 0;
+		_fanBoostNextReassertTick = 0;
+		_fanBoostReleaseAttempts++;
+		_fanBoostNextReleaseTick = Environment.TickCount64 + 2000;
+		if (!FanWriter.TryReleaseBoostToFirmware(out string detail, onlyIfOwned))
+		{
+			Logger.WriteError($"[fan] 强冷：软件已关闭 · EC 交回未确认（{_fanBoostReleaseAttempts}/{FanBoostReleaseMaxAttempts}）· {detail}");
+			return false;
+		}
+		Interlocked.Exchange(ref _fanBoostStopRequested, 0);
+		_fanBoostReleasePending = false;
+		_fanBoostReleaseAttempts = 0;
+		_fanBoostNextReleaseTick = 0;
+		_fanCurveRestorePending = false;
+		_fanCurveRestoreAttempts = 0;
 		ResetBaolongdaFanCurveSmoothing();
 		BaolongdaFanCurveSettings saved = _fanBoostSavedCurve;
 		string savedModeId = _fanBoostSavedCurveModeId;
 		_fanBoostSavedCurve = null;
 		_fanBoostSavedCurveModeId = null;
-		if (saved != null && !saved.IsUnreadableArchive)
+		Logger.WriteLine("[fan] 强冷：已交回固件 · " + detail);
+		if (saved != null && saved.Enabled && !saved.IsUnreadableArchive
+			&& !SaveBaolongdaFanCurve(savedModeId, saved))
 		{
-			bool restored = SaveBaolongdaFanCurve(savedModeId, saved);
-			bool engaged = !saved.Enabled || _fanCurveArmed;
-			Logger.WriteLine($"[fan] 强冷：关 ⇒ 交回固件（{releaseOnOff}）⇒ 已恢复强冷前曲线（enabled={saved.Enabled} · 联动={saved.SyncEnabled} · armed={_fanCurveArmed}）ok={restored}");
-			confirmed = restored && engaged;
-			return released && restored && engaged;
+			Logger.WriteError("[fan] 强冷：EC 已交回，曲线存档恢复失败");
 		}
-		else
+		return true;
+	}
+
+	private void ReassertBaolongdaFanBoost()
+	{
+		if (_fanBoostUnits <= 0 || Environment.TickCount64 < _fanBoostNextReassertTick)
 		{
-			Logger.WriteLine("[fan] 强冷：关 ⇒ 交回固件（" + releaseOnOff + "）⇒ 没有可恢复的有效快照（保持手动模式关闭）");
-			confirmed = released;
-			return released;
+			return;
+		}
+		bool ok = FanWriter.TryReassertManualTargets(_fanBoostUnits, _fanBoostUnits, out string detail);
+		if (ok)
+		{
+			if (_fanBoostReassertFailures > 0)
+			{
+				Logger.WriteLine("[fan] 强冷：接管重申已恢复 · " + detail);
+			}
+			_fanBoostReassertFailures = 0;
+			_fanBoostNextReassertTick = Environment.TickCount64 + FanBoostReassertMs;
+			return;
+		}
+		_fanBoostReassertFailures++;
+		_fanBoostNextReassertTick = Environment.TickCount64 + FanBoostReassertBackoffMs;
+		Logger.WriteLineIfChanged("baolongda-fanboost-reassert", "[fan] 强冷：接管重申未确认 · " + detail);
+	}
+
+	private static void ClearRememberedFanBoost()
+	{
+		try
+		{
+			if (AppConfig.Get("fanboost_quick", 0) == 1)
+			{
+				AppConfig.Set("fanboost_quick", 0);
+				AppConfig.Flush();
+			}
+		}
+		catch (Exception ex)
+		{
+			Logger.WriteError("[fan] 强冷：保存关闭状态失败 · " + ex.Message);
 		}
 	}
 
-	/// <summary>⭐ 复制一份曲线设置（只改 Enabled），用作"暂停闭环/恢复"的快照 ✅</summary>
 	private static BaolongdaFanCurveSettings CloneCurve(BaolongdaFanCurveSettings c, bool enabled)
 	{
 		return new BaolongdaFanCurveSettings
@@ -6882,7 +6900,24 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		int fan2Set = -1;
 		int mask = -1;
 		string ecDetail;
-		try
+		// 厂商通道优先且独占：可用时完全不碰 PawnIO（两边同一组 EC 端口，会互相抢）。
+		byte vk1 = 0;
+		byte vk2 = 0;
+		byte vkMask = 0;
+		bool vendorKid = BaolongdaVendorEc.TryReadEcIdentity(out _, out _, out string vendorKidNote)
+			&& BaolongdaVendorEc.TryReadByte(0xC83C, out vk1)
+			&& BaolongdaVendorEc.TryReadByte(0xC83D, out vk2)
+			&& BaolongdaVendorEc.TryReadByte(0xB20, out vkMask)
+			&& vk1 <= 0xC8 && vk2 <= 0xC8;
+		if (vendorKid)
+		{
+			ecOk = true;
+			fan1Set = vk1;
+			fan2Set = vk2;
+			mask = vkMask;
+			ecDetail = "厂商EC：" + vendorKidNote + $" · 0xC83C=0x{vk1:X2} · 0xC83D=0x{vk2:X2} · 0xB20=0x{vkMask:X2} ⇒ ok=True（PawnIO 未参与）";
+		}
+		else try
 		{
 			bool r1 = EcLpcIo.TryReadByte(EcLpcIo.Fan1TargetAddress, out fan1Set);
 			bool r2 = EcLpcIo.TryReadByte(EcLpcIo.Fan2TargetAddress, out fan2Set);
@@ -6900,6 +6935,20 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 				+ $" · 0xC83C={(r1 ? fan1Set.ToString("X2") : "读不到")}"
 				+ $" · 0xC83D={(r2 ? fan2Set.ToString("X2") : "读不到")}"
 				+ $" · 0xB20={(r3 ? mask.ToString("X2") : "读不到")} ⇒ ok={ecOk}";
+			// PawnIO 缺失时厂商驱动窗口是等效通道：判据不变（身份 + 三地址可读）。
+			if (!ecOk)
+			{
+				bool vId = BaolongdaVendorEc.TryReadEcIdentity(out _, out _, out string vIdNote);
+				bool v1 = BaolongdaVendorEc.TryReadByte(0xC83C, out byte vFan1);
+				bool v2 = BaolongdaVendorEc.TryReadByte(0xC83D, out byte vFan2);
+				bool v3 = BaolongdaVendorEc.TryReadByte(0xB20, out byte vMask);
+				bool vendorOk = vId && v1 && v2 && v3 && vFan1 <= 0xC8 && vFan2 <= 0xC8;
+				ecDetail += " · 厂商EC：" + (vId ? vIdNote : "身份读不到")
+					+ $" · 0xC83C={(v1 ? "0x" + vFan1.ToString("X2") : "读不到")}"
+					+ $" · 0xC83D={(v2 ? "0x" + vFan2.ToString("X2") : "读不到")}"
+					+ $" · 0xB20={(v3 ? "0x" + vMask.ToString("X2") : "读不到")} ⇒ ok={vendorOk}";
+				ecOk = vendorOk;
+			}
 		}
 		catch (Exception ex)
 		{
@@ -6952,10 +7001,9 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		// 2026-10-18（本机：宝龙达应强制要求安装 PawnIO）：
 		//   宝龙达的风扇强冷 / 风扇曲线 / 电池充电阈值全部走 EC 写入 => 依赖 PawnIO；
 		//   WMI 转速读取不需要它 => 缺失时表现为「能看转速，点强冷一闪就回滚」（真机诊断包已复现）。
-		if (!PawnIO.RyzenSmuService.IsPawnInstalled())
+		if (!PawnIO.RyzenSmuService.IsPawnInstalled() && !BaolongdaVendorEc.EnsureReady())
 		{
-			Logger.WriteError("[fan] ⛔ 宝龙达机型但 PawnIO 驱动未安装 => 风扇强冷/曲线/电池充电阈值不可用；"
-				+ "请到「CPU 调节」页安装，或重新运行安装包（宝龙达机型已强制勾选该项）");
+			Logger.WriteError("[fan] 厂商 EC 不可用，且未检测到 PawnIO 驱动");
 		}
 		return ecOk;
 	}
@@ -6980,6 +7028,20 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		}
 		try
 		{
+			if (FanBoostReleasePending)
+			{
+				if (Volatile.Read(ref _fanBoostStopRequested) != 0
+					|| (_fanBoostReleaseAttempts < FanBoostReleaseMaxAttempts && Environment.TickCount64 >= _fanBoostNextReleaseTick))
+				{
+					TryReleaseBaolongdaFanBoost(onlyIfOwned: false);
+				}
+				return false;
+			}
+			if (_fanBoostActive)
+			{
+				// 强冷期间按固定节拍重申接管位，固件丢位后自动补回。
+				ReassertBaolongdaFanBoost();
+			}
 			if (_fanCurveRestorePending && !_fanBoostActive)
 			{
 				_fanCurveRestorePending = false;
@@ -7179,20 +7241,13 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			// ⭐⭐ 2026-10-18（本机批准 · 统一门面）：⭐ 曲线写入改走 `FanWriter`（ACPI EC → LPC/SMU-EC），
 			//   ⛔ 不再走 WMI 20/21（20=1 真机卡死）；⭐ 每次写后回读校验 ✅
 			//   ⭐ 通道约定：`sentUnits0` = fanType 0 = GPU = 0xC83D；`sentUnits1` = fanType 1 = CPU = 0xC83C ✅
-			bool targetsOk = FanWriter.TrySetFanTargets(sentUnits1, sentUnits0, out string targetDetail);
-			string maskDetail = "未写（目标写入失败）";
-			bool maskOk = false;
-			if (targetsOk)
+			FanApplyResult curveApply = FanWriter.ApplyManualTargets(sentUnits1, sentUnits0, out string fanWriteDetail);
+			bool handled = curveApply != FanApplyResult.Failed;
+			if (curveApply == FanApplyResult.TargetsVerified)
 			{
-				maskOk = FanWriter.TrySetManualMask(true, true, out maskDetail);
+				Logger.WriteLineIfChanged("baolongda-curve-mask-unconfirmed", "[fan] 曲线：接管位回读未确认，按目标回读继续接管 · " + fanWriteDetail);
 			}
-			bool handled = targetsOk && maskOk;
-			bool confirmed = handled;
-			bool manualAccepted = maskOk;
-			string fanWriteDetail = (targetDetail.Length > 0 ? targetDetail : "目标未写") + " · " + maskDetail;
-			// ⭐⭐ 2026-10-18（高优先级 · 失败熔断）：⭐ 写/回读不确认连续 3 次 ⇒ 判定本机不可用，
-			//   停用闭环（⛔ 不再写 EC 风扇寄存器），防止反复无效写入导致卡死 ✅
-			if (manualAccepted)
+			if (handled)
 			{
 				_fanCurveManualRejectStreak = 0;
 			}
@@ -7226,7 +7281,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 				$"[fan] 曲线：cpu={cpuTemp}℃/gpu={gpuTemp}℃（平滑 cpu={cpuTempSmooth}/gpu={gpuTempSmooth}）"
 				+ $" → rpm cpu={channel1RpmBeforeSync} gpu={channel0RpmBeforeSync}"
 				+ $"（联动后 cpu={channel1Rpm} gpu={channel0Rpm}）"
-				+ $" → 写 EC cpu={sentUnits1} gpu={sentUnits0}（{FanWriter.ChannelName(FanWriter.PreferredChannel)}）ok={confirmed}"
+				+ $" → 写 EC cpu={sentUnits1} gpu={sentUnits0} · 接管确认={handled}"
 				+ $" · {fanWriteDetail}"
 				+ $" · 档位 cpu={sentUnits1} gpu={sentUnits0}"
 				+ (rampPending ? $"（斜坡中，目标 cpu={channel1Units} gpu={channel0Units}）" : "")
@@ -7235,17 +7290,12 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 				+ (reassertDue && !decided0.HasValue && !decided1.HasValue ? " · 仅重申" : ""));
 			if (!handled)
 			{
-				Logger.WriteLineIfChanged("baolongda-fancurve-write-fail",
-					"[fan] 曲线：⚠️ 写入调用失败（后端不可用 / 异常被吞）⇒ 本轮未确认（⛔ 不假装成功）");
+				Logger.WriteError("[fan] 曲线：EC 接管未确认 · " + fanWriteDetail);
 				return false;
 			}
 			_baolongdaCurveLastWriteTick = nowTick;
 			_baolongdaFanCurveApplied = true;
-			if (!confirmed)
-			{
-				Logger.WriteLineIfChanged("baolongda-fancurve-unconfirmed",
-					$"[fan] 曲线：⚠️ 已下发但**回读未确认**（手动开关回读不一致或读不到）· 本轮值 cpu={channel1Rpm} gpu={channel0Rpm}（⛔ 不谎报成功）");
-			}
+
 			return true;
 		}
 		catch (Exception ex)
@@ -7307,19 +7357,18 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		try
 		{
 		// 切到无曲线档/交回固件时，强冷状态也必须结束；否则 UI 仍显示强冷开、tick 被永久挡住。
-		if (_fanBoostActive)
+		if (_fanBoostActive || FanBoostReleasePending)
 		{
-			// 强冷会临时把该档标成 enabled=false；交回前先写回快照，避免用户曲线被永久停用。
-			BaolongdaFanCurveSettings boostSaved = _fanBoostSavedCurve;
-			string boostSavedModeId = _fanBoostSavedCurveModeId;
-			if (boostSaved != null && !boostSaved.IsUnreadableArchive)
+			if (_fanBoostSavedCurve is { Enabled: true, IsUnreadableArchive: false })
 			{
-				SaveBaolongdaFanCurveOnly(boostSavedModeId, boostSaved);
+				SaveBaolongdaFanCurveOnly(_fanBoostSavedCurveModeId, _fanBoostSavedCurve);
 			}
-			_fanBoostActive = false;
 			_fanBoostSavedCurve = null;
 			_fanBoostSavedCurveModeId = null;
-			Logger.WriteLine("[fan] 交回固件：同时结束强冷状态（已写回强冷前曲线）");
+			_fanCurveRestorePending = false;
+			Interlocked.Exchange(ref _fanBoostStopRequested, 1);
+			ReleaseFanBoostForExit();
+			return;
 		}
 		_fanCurveArmed = false;
 		_fanCurveLastAttemptTick = 0;
@@ -7338,44 +7387,7 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 		_baolongdaCurveLastWriteTick = 0;
 		try
 		{
-			// ⭐⭐ 先**按通道读一次**手动开关 ⚠️ ⇒ ⭐ **只有任一路真的是"开"⭐ 才写** ✅
-			//    ⭐ 理由：⭐ 这是每次启动都会走的路 ⇒ ⭐ 常见情况（⭐ 手动本就关着）⛔ **一个字节都不该写** ✅
-			bool switchesReadOk = false;
-			bool ch0Manual = false;
-			bool ch1Manual = false;
-			try
-			{
-				switchesReadOk = wmi.TryReadFanManualSwitches(out ch0Manual, out ch1Manual);
-			}
-			catch
-			{
-			}
-			// ⭐⭐ 2026-10-18（安全优先）：⭐ 只有「**两路都读到关** ＋ ⭐ 曲线本来就是关的」才跳过。
-			//   ⚠️ 曲线启用过 ⇒ ⭐ 上次可能被强杀留在手动接管/满转 ⇒ ⭐ **必须**走一次交回固件
-			//   （⭐ 2 次幂等的 20=0 写入，代价可忽略；⛔ 绝不赌"读到的关一定是真关"）✅
-			bool curveEnabled = false;
-			try
-			{
-				BaolongdaFanCurveSettings savedCurve = LoadBaolongdaFanCurve();
-				curveEnabled = savedCurve != null && savedCurve.Enabled;
-			}
-			catch
-			{
-			}
-			if (switchesReadOk && !ch0Manual && !ch1Manual && !curveEnabled)
-			{
-				_baolongdaFanCurveApplied = false;
-				Logger.WriteLineIfChanged("baolongda-fanrestore-skip",
-					"宝龙达风扇曲线：⭐ 启动自检 ⇒ ⭐ 两通道手动接管开关**本来就是关的**（20 回读=0/0）且曲线未启用 ⇒ ⛔ 不写任何东西（⭐ 交回固件已成立 ✅）");
-				return;
-			}
-			string detail = switchesReadOk
-				? $"20 回读={(ch0Manual ? "1" : "0")}/{(ch1Manual ? "1" : "0")}"
-				: "20 回读=读不到";
-			Logger.WriteLine($"宝龙达风扇曲线：⚠️ 启动自检 ⇒ {detail} · 曲线启用={curveEnabled}"
-				+ "（⭐ 可能是上次被强杀留下的 ⚠️）⇒ ⭐ 现在交回固件控制 ✅");
-			// ⭐⭐ 2026-10-18（统一门面）：⭐ 交回固件改走 `FanWriter`（ACPI EC → LPC/SMU-EC）；
-			//   ⛔ 不再写 WMI 20/21（20=1 真机卡死；写 0 也统一走 EC）✅
+
 			bool released = FanWriter.TryReleaseToFirmware(out string releaseDetail, CpuTemp, GpuTemp);
 			if (released)
 			{
@@ -8240,8 +8252,20 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 					await ApplyLegacyBackendAsync(legacyBackend).ConfigureAwait(continueOnCapturedContext: false);
 					return true;
 				}
+                if (kind == MechrevoBackendKind.XingyaoPmc)
+                {
+                    _activeBackend = kind;
+                    MarkXingyaoLocalReady();
+                    return true;
+                }
+                if (kind == MechrevoBackendKind.NucUmiLocal)
+                {
+                    _activeBackend = kind;
+                    MarkNucLocalReady();
+                    return true;
+                }
 				// 声明后端探测失败 ⇒ 不换后端；NUC/UMI 本地通道另行处理。
-				if (kind == MechrevoBackendKind.None && !IsNucUmiFamily)
+				if (kind != MechrevoBackendKind.Gcu)
 				{
 					_activeBackend = MechrevoBackendKind.None;
 					Logger.WriteError("[backend] 声明后端探测失败 ⇒ 不换后端（不回落 GCU），如实保持未连接");
@@ -8268,6 +8292,17 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			{
 				// ⭐ 2026-10-16：⭐ 老同方 与 ⭐ 宝龙达 ⭐ 共用这一支（⭐ 两者都靠 ReadBuiltInMode 读档位 ✅）
 				return await RefreshLegacyModeAsync().ConfigureAwait(continueOnCapturedContext: false);
+			}
+			if (_allowLegacyProbe && _legacyProbed && _activeBackend != MechrevoBackendKind.Gcu)
+			{
+				return _nucLocalReady || _xingyaoLocalReady;
+			}
+			// 只有同方模具且当前选择 GCU 模式时才建立/重建 GCU 会话；本地后端在上方已提前返回。
+			if (!IsTongfangFamily || GcuEcMode.IsEcMode)
+			{
+				string reason = !IsTongfangFamily ? "非同方模具" : "当前为 EC 模式";
+				Logger.WriteLineIfChanged("mqtt-connect-route-denied", "[mqtt-route] 跳过 GCU 连接：" + reason);
+				return false;
 			}
 			if (_subscriptionsReady && (_client?.IsConnected ?? false))
 			{
@@ -11382,10 +11417,17 @@ private bool IsLighbar4Lightbar => !string.IsNullOrWhiteSpace(LightbarStatusType
 			await _publishOverride(topic, payload).ConfigureAwait(continueOnCapturedContext: false);
 			return;
 		}
-		IMqttClient client = _client;
-		if (client == null || !IsConnected)
+		if (!IsTongfangFamily || GcuEcMode.IsEcMode)
 		{
-			throw new MqttPublishFailedException(topic, "MQTT 未连接");
+			string reason = !IsTongfangFamily ? "非同方模具" : "当前为 EC 模式";
+			Logger.WriteLineIfChanged("mqtt-route-denied-" + topic,
+				"[mqtt-route] 禁止发布 topic=" + topic + "：" + reason);
+			throw new MqttPublishFailedException(topic, "MQTT 路由禁止：" + reason);
+		}
+		IMqttClient client = _client;
+		if (client == null || !IsGcuConnected)
+		{
+			throw new MqttPublishFailedException(topic, "GCU 未连接");
 		}
 		try
 		{

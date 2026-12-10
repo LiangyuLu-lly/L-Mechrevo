@@ -9,14 +9,19 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>L-Mechrevo</AssemblyName>
-    <Version>23.8.6.0</Version>
-    <AssemblyVersion>23.8.6.0</AssemblyVersion>
-    <FileVersion>23.8.6.0</FileVersion>
-    <InformationalVersion>beta23.8.6</InformationalVersion>
+    <Version>23.8.7.0</Version>
+    <AssemblyVersion>23.8.7.0</AssemblyVersion>
+    <FileVersion>23.8.7.0</FileVersion>
+    <InformationalVersion>beta23.8.7</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <RootNamespace>L_Mechrevo.WpfP0</RootNamespace>
     <StartupObject>L_Mechrevo.WpfP0.App</StartupObject>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <!-- 截图预览版：-p:LightPreview=true 时打开 LIGHT_PREVIEW，强制显示灯光通道并把开关显示为开且不下发。正常构建不含该符号。 -->
+  <PropertyGroup Condition="'$(LightPreview)' == 'true'">
+    <DefineConstants>$(DefineConstants);LIGHT_PREVIEW</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -55,4 +60,9 @@
 
           ConsoleToMSBuild="true" />
   </Target>
+
+  <!-- 2026-12-10: tools/dev/Move-SatelliteAssemblies.ps1 未随 beta23.8.7 源码公开，
+       干净构建会在此处失败。SDK 已把 zh-CN / en-US 卫星程序集放在输出根目录，
+       安装器只取 zh-CN，因此这里不再执行该后置移动脚本。 -->
+
 </Project>

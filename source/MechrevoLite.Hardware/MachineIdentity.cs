@@ -42,8 +42,19 @@ internal sealed record MachineIdentity(
 
 	internal string TongfangFamilySource { get; init; } = "";
 
+	/// <summary>BIOS 版本（如实读出；T14 一支以 T140 / T141 开头，可作机型声明的第三条依据）。</summary>
+	internal string Bios { get; init; } = "";
+
+	internal string BiosSource { get; init; } = "";
+
 	/// <summary>星耀 14（板号 P916F）：有自己的后端（本地 WMAA），不走同方 GCU/EC。</summary>
 	internal bool Xingyao14Family { get; init; }
+
+	/// <summary>
+	/// 宝龙达 T14 模具办公本（板号 <c>WUJIE14 Series-*</c>、型号 <c>WUJIE14*</c>）。
+	/// <para>这类型号有独立机型声明，控制不走 GCU；不是 MRID6 白名单，不能按宝龙达 WMI 处理。</para>
+	/// </summary>
+	internal bool BaolongdaT14Family { get; init; }
 
 	/// <summary>
 	/// 星耀 15：机型身份单独识别，但**暂时挂靠 GCU 控制**（有本机未反馈、且带 GCU 载荷）。
@@ -152,6 +163,8 @@ internal sealed record MachineIdentity(
 		{
 		}
 
+		string bios = T14Mold.Bios(out string biosSource);
+
 		string generation = "Unknown";
 		try
 		{
@@ -162,27 +175,8 @@ internal sealed record MachineIdentity(
 		}
 
 		bool gcuInstalled = false;
-		try
-		{
-			gcuInstalled = MechrevoHw.IsGcuServiceInstalled;
-		}
-		catch
-		{
-		}
-
         bool gcuPayloadPresent = true;
         string gcuPayloadSource = "";
-        if (gcuInstalled)
-        {
-            try
-            {
-                GcuPayloadProbe.TryDetect(out gcuPayloadPresent, out gcuPayloadSource);
-            }
-            catch
-            {
-                gcuPayloadPresent = true;
-            }
-        }
 
 		string mifsClass;
 		bool mifsPresent;
@@ -212,17 +206,6 @@ internal sealed record MachineIdentity(
 
 		string gcuVariant = string.Empty;
 		string gcuVariantFamily = string.Empty;
-		try
-		{
-			gcuVariant = ReadGcuVariant();
-			if (gcuVariant.Length > 0)
-			{
-				gcuVariantFamily = MechrevoLite.Hardware.GcuVariantFamily.Resolve(gcuVariant);
-			}
-		}
-		catch
-		{
-		}
 
 		bool wujieApu = false;
 		string wujieApuSource = "unknown";
@@ -264,8 +247,30 @@ internal sealed record MachineIdentity(
 		bool xingyaoNamed = xingyaoModel.Contains("星耀", StringComparison.OrdinalIgnoreCase)
 			|| xingyaoModel.Contains("XINGYAO", StringComparison.OrdinalIgnoreCase);
 		bool xingyao15 = xingyaoNamed && !xingyaoBoard;
-		bool tongfangFamily = ProbeTongfangFamily(board, model, generation, gcuInstalled, whitelisted,
-			hasTongfangNvram, hasNvidiaDgpu, hasUwacpiService, hasFunctionalMulong, hasEcEvidence, out string tongfangSource);
+        bool xingyao14Family = xingyaoBoard && !xingyao15;
+        bool baolongdaT14Family = IsBaolongdaT14(board, model);
+        bool nucUmiFamily = model.Contains("NUC", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("X15", StringComparison.OrdinalIgnoreCase)
+            || model.Contains("Umi", StringComparison.OrdinalIgnoreCase)
+            || board.StartsWith("LAPKC", StringComparison.OrdinalIgnoreCase);
+        bool knownNonGcuBackend = whitelisted || baolongdaT14Family || xingyao14Family || nucUmiFamily;
+        string tongfangSource = knownNonGcuBackend ? "dedicated-local-backend" : "unknown";
+        bool tongfangFamily = !knownNonGcuBackend && ProbeTongfangFamily(board, model, generation, whitelisted,
+            hasTongfangNvram, hasNvidiaDgpu, hasUwacpiService, hasFunctionalMulong, hasEcEvidence, out tongfangSource);
+        if (tongfangFamily)
+        {
+            try { gcuInstalled = MechrevoHw.IsGcuServiceInstalled; } catch { }
+            if (gcuInstalled)
+            {
+                try { GcuPayloadProbe.TryDetect(out gcuPayloadPresent, out gcuPayloadSource); } catch { gcuPayloadPresent = true; }
+            }
+            try
+            {
+                gcuVariant = ReadGcuVariant();
+                if (gcuVariant.Length > 0) gcuVariantFamily = MechrevoLite.Hardware.GcuVariantFamily.Resolve(gcuVariant);
+            }
+            catch { }
+        }
 		return new MachineIdentity(board, boardSource, whitelisted, generation, gcuInstalled,
 			model, modelSource, mifsClass, mifsPresent, mifsLegacyCompatible,
 			projectId, projectIdSource, gcuVariant, gcuVariantFamily,
@@ -274,7 +279,8 @@ internal sealed record MachineIdentity(
 			TongfangFamily = tongfangFamily,
 			Xingyao15Family = (model ?? "").Contains("星耀15", StringComparison.OrdinalIgnoreCase)
 				|| (model ?? "").Contains("XINGYAO15", StringComparison.OrdinalIgnoreCase),
-			Xingyao14Family = MechrevoLite.Hardware.XingyaoPmc2.IsXingyaoPlatform() && !xingyao15,
+			Xingyao14Family = xingyao14Family,
+			BaolongdaT14Family = baolongdaT14Family,
 			WujieBoard = WujieBoardProbe.Classify(board, model),
 			WujieLnlFamily = (model ?? "").Contains("无界", StringComparison.OrdinalIgnoreCase)
 				|| (model ?? "").Contains("WUJIE", StringComparison.OrdinalIgnoreCase)
@@ -283,6 +289,8 @@ internal sealed record MachineIdentity(
             GcuPayloadPresent = gcuPayloadPresent,
             GcuPayloadSource = gcuPayloadSource,
 			TongfangFamilySource = tongfangSource,
+			Bios = bios,
+			BiosSource = biosSource,
 			Summary = BuildSummary(board, boardSource, whitelisted, generation, gcuInstalled,
 				model, modelSource, mifsClass, projectId, projectIdSource, gcuVariant, gcuVariantFamily,
 				wujieApu, wujieApuSource, gcuPayloadPresent, gcuPayloadSource)
@@ -321,11 +329,10 @@ internal sealed record MachineIdentity(
 		string modelSource = modelText.Length == 0 ? "unknown" : "test";
 		// 星耀 15：名字里有"星耀"但板号不是 P916F（P916F = 星耀 14，有自己的后端）。
 		string xingyaoModel = model ?? "";
-		bool xingyaoBoard = MechrevoLite.Hardware.XingyaoPmc2.IsXingyaoPlatform();
-		bool xingyaoNamed = xingyaoModel.Contains("星耀", StringComparison.OrdinalIgnoreCase)
-			|| xingyaoModel.Contains("XINGYAO", StringComparison.OrdinalIgnoreCase);
-		bool xingyao15 = xingyaoNamed && !xingyaoBoard;
-		bool tongfangFamily = ProbeTongfangFamily(boardText, modelText, generationText, gcuInstalled, whitelisted,
+		bool xingyaoBoard = boardText.StartsWith("P916F", StringComparison.OrdinalIgnoreCase);
+		bool xingyao15 = !xingyaoBoard && (xingyaoModel.Contains("星耀", StringComparison.OrdinalIgnoreCase)
+			|| xingyaoModel.Contains("XINGYAO", StringComparison.OrdinalIgnoreCase));
+		bool tongfangFamily = ProbeTongfangFamily(boardText, modelText, generationText, whitelisted,
 			hasTongfangNvram: false, hasNvidiaDgpu: false, hasUwacpiService: false, hasFunctionalMulong: false, hasEcEvidence: false,
 			out string tongfangSource);
 		return new MachineIdentity(boardText, boardSource, whitelisted, generationText, gcuInstalled,
@@ -334,8 +341,11 @@ internal sealed record MachineIdentity(
 			variantText, variantFamily,
 			wujieApu, "test", string.Empty)
 		{
-			TongfangFamily = tongfangFamily,
-            GcuPayloadPresent = gcuPayload,
+			TongfangFamily = tongfangFamily && !xingyaoBoard && !IsBaolongdaT14(boardText, modelText) && !boardText.StartsWith("LAPKC", StringComparison.OrdinalIgnoreCase) && !modelText.Contains("NUC", StringComparison.OrdinalIgnoreCase) && !modelText.Contains("X15", StringComparison.OrdinalIgnoreCase) && !modelText.Contains("Umi", StringComparison.OrdinalIgnoreCase),
+			Xingyao14Family = xingyaoBoard,
+			Xingyao15Family = xingyao15,
+            GcuPayloadPresent = gcuInstalled && gcuPayload,
+			BaolongdaT14Family = IsBaolongdaT14(boardText, modelText),
 			TongfangFamilySource = tongfangSource,
 			Summary = BuildSummary(boardText, boardSource, whitelisted, generationText, gcuInstalled,
 				modelText, modelSource, mifsText, projectIdText,
@@ -344,16 +354,25 @@ internal sealed record MachineIdentity(
 		};
 	}
 
+	/// <summary>
+	/// 宝龙达 T14 模具办公本的只读判定（板号 / 型号字样，或 BIOS 前缀 T140 / T141）。
+	/// <para>这支模具不止一个品牌在用 ⇒ 型号字样认不出来时用 BIOS 兜；判不出来就返回 false，行为回到原有路由。</para>
+	/// </summary>
+	private static bool IsBaolongdaT14(string? board, string? model)
+	{
+		return T14Mold.IsMold(board ?? string.Empty, model ?? string.Empty, out string _);
+	}
+
 	/// <summary>同方族只读判定：名字命中（无界 X / UMI）或原 GCU 同方板号；宝龙达白名单优先排除。</summary>
 	private static bool ProbeTongfangFamily(string board, string model, string generation,
-		bool gcuInstalled, bool whitelisted, out string source)
+		bool whitelisted, out string source)
 	{
-		return ProbeTongfangFamily(board, model, generation, gcuInstalled, whitelisted,
+		return ProbeTongfangFamily(board, model, generation, whitelisted,
 			hasTongfangNvram: false, hasNvidiaDgpu: false, hasUwacpiService: false, hasFunctionalMulong: false, hasEcEvidence: false, out source);
 	}
 
 	private static bool ProbeTongfangFamily(string board, string model, string generation,
-		bool gcuInstalled, bool whitelisted, bool hasTongfangNvram, bool hasNvidiaDgpu,
+		bool whitelisted, bool hasTongfangNvram, bool hasNvidiaDgpu,
 		bool hasUwacpiService, bool hasFunctionalMulong, bool hasEcEvidence, out string source)
 	{
 		source = "";
@@ -409,11 +428,6 @@ internal sealed record MachineIdentity(
 		if (hasFunctionalMulong)
 		{
 			source = "mulong";
-			return true;
-		}
-		if (gcuInstalled)
-		{
-			source = "gcu-service";
 			return true;
 		}
 		// 机型名兜底：只有上面那些硬件事实全都没命中时才用。Code 01 这类商用机的型号串里

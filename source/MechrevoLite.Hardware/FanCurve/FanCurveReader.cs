@@ -20,6 +20,22 @@ namespace MechrevoLite.Hardware
 
 	internal static class FanCurveReader
 	{
+		internal static (bool Available, bool On, bool Connected, bool Reported) ReadRespective(
+			FanCurveBackendKind kind, MechrevoHw? hw)
+		{
+			bool connected = hw?.IsGcuConnected == true;
+			return (kind == FanCurveBackendKind.Gcu && connected, hw?.FanRespective == true,
+				connected, hw?.SupportsFanRespective == true);
+		}
+
+		internal static bool ShowGpuCurve(MechrevoHw? hw) => hw?.SupportsGpuFanCurve != false && !EcFanFivePoint.InUse;
+
+		internal static bool TryReadFixedPoints(out int[] duties, out int count)
+		{
+			count = EcFanFivePoint.Count;
+			return EcFanFivePoint.TryRead(out duties);
+		}
+
 		internal static FanCurveLoadResult Read(FanCurveBackendKind kind, MechrevoHw? hw, string modeId)
 		{
 			if (hw == null)

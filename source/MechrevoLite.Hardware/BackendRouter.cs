@@ -47,6 +47,7 @@ internal static class BackendRouter
 		NucLocalReady,
 		XingyaoLocalReady,
 		Xingyao14Family,
+		BaolongdaT14Family,
 		EcLocalAvailable
 	}
 
@@ -90,27 +91,32 @@ internal static class BackendRouter
         // ② 星耀家族：不是同方模具（板号 P916F），控制走本地 WMAA，GCU 不参与判定。
         new RuleSpec(2, "Xingyao family -> XingyaoPmc", MechrevoBackendKind.XingyaoPmc,
             new[] { new RuleCondition(RouteFact.Xingyao14Family) }),
+        // ②b 宝龙达 T14 模具（无界 14 Pro 一类）：与 MRID6 同一套 WMI 邮箱（MICommonInterface / MiInterface），
+        //     板号不在 MRID6 白名单，但 WMI 类在就按宝龙达通道控制，不走 GCU。
+        new RuleSpec(9, "Baolongda T14* series (WMI mailbox) -> Baolongda", MechrevoBackendKind.Baolongda,
+            new[] { new RuleCondition(RouteFact.BaolongdaT14Family), new RuleCondition(RouteFact.MifsLegacyCompatible) }),
+        // ⛔ 不再给 T14 兜到同方 EC：两支模具的 EC 地址表完全不同，按同方地址写会落到别的寄存器上。
+        //    WMI 信箱不成立就让后面的规则自然不命中，界面如实显示未就绪，绝不切到错的通道。
         // ③ 同方系：代际佐证 + 服务已装 + 载荷真的在 + GCU 确实连得上，才走 GCU 控制模式。
+        // Explicit local NUC/UMI route precedes GCU candidates.
+        new RuleSpec(5, "NUC/UMI local -> NucUmiLocal", MechrevoBackendKind.NucUmiLocal, new[] { new RuleCondition(RouteFact.NucLocalReady) }),
         new RuleSpec(3, "gpu gen 30/40/50 && GCU service installed && payload present && GCU reachable -> Gcu", MechrevoBackendKind.Gcu,
-            new[] { new RuleCondition(RouteFact.GcuServiceInstalled), new RuleCondition(RouteFact.GcuPayloadPresent), new RuleCondition(RouteFact.GcuGenerationSupported), new RuleCondition(RouteFact.GcuReachable) }),
+            new[] { new RuleCondition(RouteFact.TongfangFamily), new RuleCondition(RouteFact.GcuServiceInstalled), new RuleCondition(RouteFact.GcuPayloadPresent), new RuleCondition(RouteFact.GcuGenerationSupported), new RuleCondition(RouteFact.GcuReachable) }),
         // ④ 同方系：服务 + 载荷 + 连得上（代际未知也走这一条）。
         new RuleSpec(4, "GCU service installed && payload present && GCU reachable -> Gcu", MechrevoBackendKind.Gcu,
-            new[] { new RuleCondition(RouteFact.GcuServiceInstalled), new RuleCondition(RouteFact.GcuPayloadPresent), new RuleCondition(RouteFact.GcuReachable) }),
-        // ⑤ NUC / UMI 本地就绪 ⇒ 走本地 ACPI/EC + HID（同方系内 GCU 不可用时的本地通道）。
-        new RuleSpec(5, "NUC/UMI local ready -> NucUmiLocal", MechrevoBackendKind.NucUmiLocal,
-            new[] { new RuleCondition(RouteFact.NucLocalReady) }),
+            new[] { new RuleCondition(RouteFact.TongfangFamily), new RuleCondition(RouteFact.GcuServiceInstalled), new RuleCondition(RouteFact.GcuPayloadPresent), new RuleCondition(RouteFact.GcuReachable) }),
         // ⑥ 同方系：GCU 不可达 + 已选 EC 直连 ⇒ 本地 ACPI/EC 接管（EC-only）。
         new RuleSpec(6, "Tongfang family && GCU unreachable && EC mode selected -> TongfangEc", MechrevoBackendKind.TongfangEc,
             new[] { new RuleCondition(RouteFact.TongfangFamily), new RuleCondition(RouteFact.GcuReachable, false), new RuleCondition(RouteFact.EcLocalAvailable) }),
         // ⑦ 老同方接口：MICommonInterface(legacy GUID) 且未装 GCU。
         new RuleSpec(7, "MICommonInterface(legacy GUID) && no GCU service -> LegacyMifs", MechrevoBackendKind.LegacyMifs,
-            new[] { new RuleCondition(RouteFact.MifsLegacyCompatible), new RuleCondition(RouteFact.GcuServiceInstalled, false) }),
+            new[] { new RuleCondition(RouteFact.TongfangFamily), new RuleCondition(RouteFact.MifsLegacyCompatible), new RuleCondition(RouteFact.GcuServiceInstalled, false) }),
         // ⑧ 同方系（声明判据）：装没装 GCU 都归同方通道。
         new RuleSpec(8, "Tongfang family -> Gcu（无 GCU 时由本地 EC 接管）", MechrevoBackendKind.Gcu,
             new[] { new RuleCondition(RouteFact.TongfangFamily) })
 	};
 	/// <summary>当前生效规则表（可被 <see cref="ReloadRulesIfChanged" /> 原子替换）。</summary>
-	private static BackendRuleStore.RuleTable _table = BackendRuleStore.Load(BuiltInRules, MechrevoBackendKind.Gcu);
+	private static BackendRuleStore.RuleTable _table = BackendRuleStore.Load(BuiltInRules, MechrevoBackendKind.None);
 
 	private static readonly object _reloadGate = new object();
 
@@ -149,7 +155,7 @@ internal static class BackendRouter
 			{
 				return false;
 			}
-			BackendRuleStore.RuleTable after = BackendRuleStore.Load(BuiltInRules, MechrevoBackendKind.Gcu);
+			BackendRuleStore.RuleTable after = BackendRuleStore.Load(BuiltInRules, MechrevoBackendKind.None);
 			System.Threading.Volatile.Write(ref _table, after);
 			Logger.WriteLineIfChanged("route-rules-reload",
 				"[route] 规则已重载：来源=" + after.Source + " · 条数=" + after.Rules.Length
@@ -162,14 +168,14 @@ internal static class BackendRouter
 	// 后端能力声明（第 3 步）：事实需求 + 支持的机型类别
 	private static readonly BackendDeclaration[] Declarations =
 	{
-		new BackendDeclaration(MechrevoBackendKind.Baolongda, "BaolongDa",
-			new[] { "board(product)", "boardWhitelist" },
-			identity => identity.BaolongdaWhitelisted,
-			"仅限板号白名单机型（MRID6 / MRID6-*）；无 GCU，走宝龙达 WMI"),
+		new BackendDeclaration(MechrevoBackendKind.Baolongda, "宝龙达（MRID6 / T14 系列）",
+			new[] { "board(product)", "boardWhitelist", "baolongdaT14Family" },
+			identity => identity.BaolongdaWhitelisted || identity.BaolongdaT14Family,
+			"板号白名单 MRID6 / MRID6-* 与 T14 模具（WUJIE14 / T14x）都走宝龙达 WMI；无 GCU"),
 		new BackendDeclaration(MechrevoBackendKind.Gcu, "GCU",
 			new[] { "gcuServiceInstalled", "gpuGeneration" },
-			identity => !identity.BaolongdaWhitelisted,
-			"同方机型；宝龙达白名单机型不走 GCU。未识别任何机型时也落到这里（未连接则如实提示）"),
+			identity => identity.TongfangFamily && !identity.BaolongdaWhitelisted && !identity.BaolongdaT14Family && !identity.Xingyao14Family && !identity.IsIntelNuc,
+			"仅同方机型可走 GCU；已声明本地后端的机型除外"),
 		new BackendDeclaration(MechrevoBackendKind.LegacyMifs, "LegacyMifs",
 			new[] { "mifsClass" },
 			identity => !identity.BaolongdaWhitelisted && identity.MifsLegacyCompatible && !identity.GcuServiceInstalled,
@@ -193,6 +199,8 @@ internal static class BackendRouter
 
 	// ⭐ 运行期最近一次路由结果（供 [gate] 机型分类日志 / 诊断包 / ActiveRoute 对比复用同一份事实）。
 	private static BackendRouteDecision? _lastDecision;
+	private static MachineIdentity? _cachedMachineIdentity;
+	private static readonly object _identityGate = new object();
 
 	/// <summary>
 	/// ⭐ 本进程最近一次路由结果（未路由过 = null）。
@@ -200,6 +208,15 @@ internal static class BackendRouter
 	/// 保证「运行判定」与「诊断重算」用的是同一份 <see cref="MachineIdentity" /> 实例（设计文档 §3.4）。</para>
 	/// </summary>
 	internal static BackendRouteDecision? LastDecision => System.Threading.Volatile.Read(ref _lastDecision);
+	internal static MachineIdentity CurrentIdentity
+	{
+		get
+		{
+			BackendRouteDecision? decision = LastDecision;
+			if (decision != null) return decision.Identity;
+			lock (_identityGate) return _cachedMachineIdentity ??= MachineIdentity.Collect();
+		}
+	}
 
 	internal static BackendDeclaration DeclarationFor(MechrevoBackendKind kind)
 	{
@@ -293,7 +310,7 @@ internal static class BackendRouter
 			Logger.WriteLine("[强化机型分流] 规则 #" + rule.Index + " 命中 " + rule.Backend + "，但该后端声明不支持当前机型 ⇒ 落兜底规则");
 			break;
 		}
-		return new BackendRouteDecision(rules.Length + 1, "fallback -> GCU（未识别机型；未连接则如实提示）", fallback, identity,
+		return new BackendRouteDecision(rules.Length + 1, "fallback -> None（未匹配可用后端）", fallback, identity,
 			DeclarationPassed: DeclarationFor(fallback)?.Supports(identity) ?? true);
 	}
 
@@ -318,9 +335,10 @@ internal static class BackendRouter
 			RouteFact.TongfangFamily => identity.TongfangFamily,
 			// 声明层（未提供可用性）按"会连上"处理，运行层按真实连接证据；NUC/星耀/EC 只在运行层成立。
 			RouteFact.GcuReachable => availability == null || av.GcuReachable,
-			RouteFact.NucLocalReady => av.NucLocalReady,
+			RouteFact.NucLocalReady => identity.IsIntelNuc || av.NucLocalReady,
 			RouteFact.XingyaoLocalReady => av.XingyaoLocalReady,
 			RouteFact.Xingyao14Family => identity.Xingyao14Family,
+			RouteFact.BaolongdaT14Family => identity.BaolongdaT14Family,
 			RouteFact.EcLocalAvailable => av.EcLocalAvailable,
 			_ => false
 		};
@@ -385,7 +403,7 @@ internal static class BackendRouter
 	internal static BackendRouteDecision DecideAndLog()
 	{
 		ReloadRulesIfChanged();
-		BackendRouteDecision decision = Decide(MachineIdentity.Collect());
+		BackendRouteDecision decision = Decide(CurrentIdentity);
 		System.Threading.Volatile.Write(ref _lastDecision, decision);
 		Logger.WriteLine("[强化机型分流] 规则来源=" + RuleSource + " · 条数=" + RuleCount
 			+ (string.IsNullOrEmpty(RuleLoadError) ? "" : " · 错误=" + RuleLoadError));
@@ -439,6 +457,9 @@ internal static class BackendRouter
 		// ② 星耀家族（板号 P916F）⇒ 星耀后端，装了 GCU 也不抢
 		Check("星耀家族 ⇒ XingyaoPmc（GCU 不参与）", MechrevoBackendKind.XingyaoPmc, 2,
 			MachineIdentity.ForTest(board: "P916F", generation: "Gen50", gcuInstalled: true) with { Xingyao14Family = true }, pass, fail);
+		// ②b 宝龙达 T14 模具：板号不在 MRID6 白名单，但同一套 WMI 邮箱在 ⇒ 按宝龙达通道控制（规则 9）
+		Check("T14 模具 + WMI 邮箱 ⇒ Baolongda", MechrevoBackendKind.Baolongda, 9,
+			MachineIdentity.ForTest(board: "WUJIE14 Series-PHX", model: "WUJIE14 PRO", generation: "NoDgpu", gcuInstalled: true, mifsClass: true) with { BaolongdaT14Family = true }, pass, fail);
 		// ② 星耀15：身份单独识别，但暂时挂靠 GCU 控制（有本机未反馈、带 GCU 载荷）
 		Check("星耀15（暂挂 GCU）⇒ Gcu", MechrevoBackendKind.Gcu, 3,
 			MachineIdentity.ForTest(board: "GM6XY15", generation: "Gen50", gcuInstalled: true) with { Model = "星耀15 Pro Series GM6XY15", Xingyao15Family = true }, pass, fail);
@@ -464,8 +485,12 @@ internal static class BackendRouter
             MachineIdentity.ForTest(board: "GM7ZG8S", generation: "Gen30", gcuInstalled: true, gcuPayload: true), pass, fail);
 		Check("GM 板号 + 无 GCU/MIFS ⇒ 同方族 Gcu", MechrevoBackendKind.Gcu, 8,
 			MachineIdentity.ForTest(board: "GM5HG0A", generation: "Gen40", gcuInstalled: false), pass, fail);
-		// ⑦ 什么都没识别到 ⇒ 兜底 Gcu（不误判成宝龙达/老接口）
-		Check("无任何事实 ⇒ 兜底 Gcu", MechrevoBackendKind.Gcu, 9,
+		// GCU 登记不能替代机型证据。
+		Check("仅有 GCU 登记 ⇒ None", MechrevoBackendKind.None, BuiltInRules.Length + 1,
+			MachineIdentity.ForTest(gcuInstalled: true), pass, fail);
+		Check("NUC + GCU 登记 ⇒ NucUmiLocal", MechrevoBackendKind.NucUmiLocal, 5,
+			MachineIdentity.ForTest(board: "LAPKC71F", gcuInstalled: true), pass, fail);
+		Check("无任何机型事实 ⇒ None（跳过 GCU 探测）", MechrevoBackendKind.None, BuiltInRules.Length + 1,
 			MachineIdentity.ForTest(), pass, fail);
 		// ⑧ 白名单但 MICommonInterface 缺失：路由仍按机型证据声明 Baolongda（探测失败由候选循环兜底并记日志）
 		Check("白名单 + MIFS 缺失 ⇒ 仍声明 Baolongda", MechrevoBackendKind.Baolongda, 1,
@@ -477,12 +502,12 @@ internal static class BackendRouter
 		// ⑩ 规则文件解析（热重载的解析层）：合法 ⇒ file；version 非 1 / fact 非法 / backend 非法 ⇒ 整份回退内置
 		CheckRuleParse("规则文件：单条合法 ⇒ file", ValidRuleJson, expectFile: true, null, 1, pass, fail);
 		CheckRuleParse("规则文件：condition expected=false 可解析", NegatedRuleJson, expectFile: true, null, 1, pass, fail);
-		CheckRuleParse("规则文件：version=2 ⇒ 回退内置", "{\"version\":2,\"rules\":[]}", expectFile: false, "version=", 8, pass, fail);
+		CheckRuleParse("规则文件：version=2 ⇒ 回退内置", "{\"version\":2,\"rules\":[]}", expectFile: false, "version=", BuiltInRules.Length, pass, fail);
 		CheckRuleParse("规则文件：fact 非法 ⇒ 回退内置", "{\"version\":1,\"rules\":[{\"index\":1,\"backend\":\"Gcu\",\"conditions\":[{\"fact\":\"NoSuchFact\"}]}]}",
-			expectFile: false, "fact 非法", 8, pass, fail);
+			expectFile: false, "fact 非法", BuiltInRules.Length, pass, fail);
 		CheckRuleParse("规则文件：backend 非法 ⇒ 回退内置", "{\"version\":1,\"rules\":[{\"index\":1,\"backend\":\"Nope\",\"conditions\":[{\"fact\":\"TongfangFamily\"}]}]}",
-			expectFile: false, "backend 非法", 8, pass, fail);
-		CheckRuleParse("规则文件：空 rules ⇒ 回退内置", "{\"version\":1,\"rules\":[]}", expectFile: false, "rules 为空", 8, pass, fail);
+			expectFile: false, "backend 非法", BuiltInRules.Length, pass, fail);
+		CheckRuleParse("规则文件：空 rules ⇒ 回退内置", "{\"version\":1,\"rules\":[]}", expectFile: false, "rules 为空", BuiltInRules.Length, pass, fail);
 		// ⑩a 无界办公本板号判据（X 系 / IP3 / BLD；蛟龙 MRID6 不得算无界）
 		{
 			string wujieLines = MechrevoLite.Hardware.WujieBoardProbe.RunSelfTest();
@@ -508,7 +533,7 @@ internal static class BackendRouter
 
 	private static void Check(string scenario, MechrevoBackendKind expectedBackend, int expectedRule, MachineIdentity identity, List<string> pass, List<string> fail)
 	{
-		BackendRouteDecision decision = Decide(identity, BuiltInRules, MechrevoBackendKind.Gcu, null);
+		BackendRouteDecision decision = Decide(identity, BuiltInRules, MechrevoBackendKind.None, null);
 		bool ok = decision.Backend == expectedBackend && decision.RuleIndex == expectedRule && decision.DeclarationPassed;
 		string line = scenario + " ⇒ 实际 " + decision.Backend + "(rule=#" + decision.RuleIndex + ", decl=" + (decision.DeclarationPassed ? "pass" : "fail") + ")";
 		if (ok)
@@ -523,7 +548,7 @@ internal static class BackendRouter
 
 	private static void CheckDeclaration(MachineIdentity identity, List<string> pass, List<string> fail)
 	{
-		BackendRouteDecision decision = Decide(identity, BuiltInRules, MechrevoBackendKind.Gcu, null);
+		BackendRouteDecision decision = Decide(identity, BuiltInRules, MechrevoBackendKind.None, null);
 		if (decision.DeclarationPassed)
 		{
 			pass.Add("能力声明 pass：" + decision.Backend + " rule=#" + decision.RuleIndex);
@@ -543,7 +568,7 @@ internal static class BackendRouter
 	private static void CheckRuleParse(string scenario, string json, bool expectFile, string expectErrorFragment,
 		int expectRuleCount, List<string> pass, List<string> fail)
 	{
-		BackendRuleStore.RuleTable table = BackendRuleStore.Parse(json, BuiltInRules, MechrevoBackendKind.Gcu, "");
+		BackendRuleStore.RuleTable table = BackendRuleStore.Parse(json, BuiltInRules, MechrevoBackendKind.None, "");
 		string expectedSource = expectFile ? "file" : "built-in";
 		bool ok = string.Equals(table.Source, expectedSource, StringComparison.Ordinal)
 			&& table.Rules.Length == expectRuleCount

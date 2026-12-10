@@ -34,6 +34,14 @@ internal static class LightingCatalog
         ("Raindrop", Strings.EffectMeteor)
     };
 
+    /// <summary>EC 通道的 Logo 效果表：只有固定色 / 7 色呼吸 / 硬件彩虹能被寄存器表达。</summary>
+    internal static readonly (string Effect, string Name)[] LogoEffectsEc =
+    {
+        ("Single", Strings.EffectSingle),
+        ("Breathing", Strings.EffectBreathing),
+        ("Rainbow", Strings.EffectRainbow)
+    };
+
     internal static readonly (string Effect, string Name)[] HingeEffects =
     {
         ("Single", Strings.EffectSingle),
@@ -101,6 +109,12 @@ internal static class LightingCatalog
     internal static (string Effect, string Name)[] CurrentLogoEffects()
     {
         MechrevoHw? hw = WpfBackend.Hw;
+        if (WpfBackend.LogoLightOnEcChannel)
+        {
+            // 走 EC 时不按形态给 6 项：EC 写别的效果名和写固定色是同一组寄存器值，
+            // 列表里留着这些项，换效果看上去就是没反应。
+            return LogoEffectsEc;
+        }
         MechrevoLite.Hardware.LogoLightKind kind = MechrevoLite.Hardware.LogoLightDetector.Detect(hw);
         if (kind == MechrevoLite.Hardware.LogoLightKind.Lettering)
         {

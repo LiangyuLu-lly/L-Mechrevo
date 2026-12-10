@@ -13,29 +13,60 @@ internal static class KeyboardChannelPolicy
 {
     internal static bool IsHidKeyboard(MechrevoHw? hw)
     {
-        if (GcuEcKeyboard.Active)
+        try
         {
-            // EC 模式：以实际探测为准，不用注册表 KeyboardType / GCU 回退策略。
-            return GcuEcKeyboard.IsHid;
+            bool perkeyForced = string.Equals(
+                (MechrevoLite.AppConfig.GetString("kbd_kind_override") ?? "auto").Trim().ToLowerInvariant(),
+                "perkey",
+                StringComparison.Ordinal);
+
+            if (GcuEcKeyboard.Active)
+            {
+                // EC 模式：以实际探测为准，不用注册表 KeyboardType / GCU 回退策略。
+                if (GcuEcKeyboard.IsHid)
+                {
+                    return true;
+                }
+                // 纠偏显式指定单键 RGB 且 HID 控制器在线时，以实际设备为准。
+                return perkeyForced && WpfBackend.rgb is { IsConnected: true };
+            }
+            if (hw == null
+                || hw.UsesBaolongda
+                || WpfBackend.MachineIsBaolongda
+                || hw.WujieSmuApu
+                || WpfBackend.MachineIsWujieSmuApu
+                || (hw.Capabilities != null && KeyboardFirmwareEffects.IsGcuZoneKeyboardPath(hw.Capabilities.KeyboardType)))
+            {
+                return false;
+            }
+            // 用户纠偏优先：显式指定为单键 RGB 且控制器在线时，不再被后面的回落策略拦回。
+            // 只认 perkey —— single/four 是固件分区键盘，不走 HID 单键帧流。
+            if (perkeyForced && WpfBackend.rgb is { IsConnected: true })
+            {
+                return true;
+            }
+            if (WpfBackend.MachineIsNucUmiFamily)
+            {
+                // NUC/UMI：只有 HID 控制器在线才走 HID；否则是 EC 单区/无键盘。
+                return WpfBackend.rgb?.IsConnected == true;
+            }
+            // 与原版 ShouldUseGcuKeyboardFallback 一致：HID 不可用/亮度未生效时回 GCU 固件面板。
+            KeyboardRgb? rgb = WpfBackend.rgb;
+            if (rgb != null
+                && KeyboardLightPathPolicy.ShouldUseGcuKeyboardFallback(
+                    rgb.ControllerAvailability,
+                    rgb.IsConnected,
+                    WpfBackend.Service != null && hw.IsConnected,
+                    hidBrightnessTookEffect: true))
+            {
+                return false;
+            }
+            return true;
         }
-        if (hw == null
-            || hw.UsesBaolongda
-            || hw.WujieSmuApu
-            || KeyboardFirmwareEffects.IsGcuZoneKeyboardPath(hw.Capabilities.KeyboardType))
+        catch
         {
+            // 能力读取异常 ⇒ 按「非 HID」处理，不伪造 HID 能力。
             return false;
         }
-        // 与原版 ShouldUseGcuKeyboardFallback 一致：HID 不可用/亮度未生效时回 GCU 固件面板。
-        KeyboardRgb? rgb = WpfBackend.rgb;
-        if (rgb != null
-            && KeyboardLightPathPolicy.ShouldUseGcuKeyboardFallback(
-                rgb.ControllerAvailability,
-                rgb.IsConnected,
-                WpfBackend.Service != null && hw.IsConnected,
-                hidBrightnessTookEffect: true))
-        {
-            return false;
-        }
-        return true;
     }
 }

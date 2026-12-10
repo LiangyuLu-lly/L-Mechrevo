@@ -13,8 +13,9 @@ internal static class DeclarationGate
 	/// <summary>FeatureId → 声明表里的功能名 + 本版本已实现、可算"支持"的通道名。</summary>
 	private static readonly (FeatureId Feature, string Channel, string[] Implemented)[] Map =
 	{
-		(FeatureId.ChargeLimit, "chargeLimit", new[] { "ec" }),
-		(FeatureId.KeyboardLight, "keyboardBacklight", new[] { "ec", "ec-white", "gcu" }),
+		(FeatureId.ChargeLimit, "chargeLimit", new[] { "ec", "pmc2" }),
+		// "wmi-white"：只给亮度档的单色白光键盘（走厂商信箱，⛔ 与同方 EC 的 ec-white 不是一套接口）。
+		(FeatureId.KeyboardLight, "keyboardBacklight", new[] { "ec", "ec-white", "wmi-white", "gcu", "xingyao-kbst" }),
 		(FeatureId.FanCurve, "fanCurve", new[] { "ec", "gcu" }),
 		(FeatureId.FanBoost, "fanBoost", new[] { "ec", "gcu" }),
 		(FeatureId.LogoLight, "logoLight", new[] { "ec", "hid", "mqtt" }),

@@ -52,60 +52,48 @@ jobs:
             -p:NoWarn=WFO1000%3BCA1416
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Layer guard
+        shell: pwsh
+        run: |
+          dotnet run --project "tools/dev/layer-guard/LayerGuard.csproj" -c Release -- `
+            --wpf "tools/dev/wpf-p0" `
+            --baseline "tools/dev/layer-guard/layering-baseline.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Build update zip
         shell: pwsh
         env:
           BUILD_NOTES: ${{ inputs.notes }}
         run: |
           $version = "${{ steps.version.outputs.version }}"
-          $stage = "ci-out/update"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          $files = @(
-            "L-Mechrevo.exe",
-            "L-Mechrevo.dll",
-            "L-Mechrevo.deps.json",
-            "L-Mechrevo.runtimeconfig.json",
-            "MechrevoLite.Core.dll",
-            "zh-CN/L-Mechrevo.resources.dll"
-          )
-          $manifestFiles = @()
-          foreach ($rel in $files) {
-            $src = Join-Path "ci-publish" $rel
-            if (-not (Test-Path $src)) { throw "publish output missing: $rel" }
-            $dst = Join-Path $stage $rel
-            New-Item -ItemType Directory -Force -Path (Split-Path $dst) | Out-Null
-            Copy-Item $src $dst -Force
-            $hash = (Get-FileHash $src -Algorithm SHA256).Hash.ToLowerInvariant()
-            $size = (Get-Item $src).Length
-            $manifestFiles += [ordered]@{ path = $rel.Replace('\','/'); sha256 = $hash; size = $size }
-          }
-
+          New-Item -ItemType Directory -Force -Path "ci-out" | Out-Null
+          $notesPath = "ci-out/更新说明.txt"
           $notes = $env:BUILD_NOTES
           if ([string]::IsNullOrWhiteSpace($notes)) {
             $notes = "CI build $version — 仅编译产物，未做实机验证。"
           }
-          Set-Content -Path (Join-Path $stage "更新说明.txt") -Value $notes -Encoding utf8
+          Set-Content -Path $notesPath -Value $notes -Encoding utf8
 
-          $manifest = [ordered]@{
-            version = $version
-            files = $manifestFiles
-          }
-          $manifest | ConvertTo-Json -Depth 6 | Set-Content -Path (Join-Path $stage "manifest.json") -Encoding utf8
-
-          $zip = "ci-out/LM-$version-update.zip"
-          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal -Force
-          Get-FileHash $zip -Algorithm SHA256 | Format-List
+          # 与发布包一致：增量包只带两个程序集 + 更新说明，manifest 由脚本生成。
+          & "installer-src/make_update_zip.ps1" `
+            -SourceDir "ci-publish" `
+            -Output "ci-out/LM-$version-update.zip" `
+            -Files @("L-Mechrevo.dll", "MechrevoLite.Core.dll") `
+            -ExtraFiles @($notesPath) `
+            -Version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-FileHash "ci-out/LM-$version-update.zip" -Algorithm SHA256 | Format-List
 
       - name: Install Inno Setup
         shell: pwsh
         run: |
-          choco install innosetup 7zip --no-progress -y
+          choco install innosetup --no-progress -y
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $langDir = "${env:ProgramFiles(x86)}\Inno Setup 6\Languages"
           New-Item -ItemType Directory -Force -Path $langDir | Out-Null
           Copy-Item "installer-src/ChineseSimplified.isl" (Join-Path $langDir "ChineseSimplified.isl") -Force
 
-      - name: Build setup
+      - name: Build setup (NoGCU default package)
         shell: pwsh
         run: |
           Copy-Item "ci-publish/*" "installer-src/files" -Recurse -Force
@@ -118,20 +106,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path $zhDir | Out-Null
           Copy-Item $coreRes.FullName (Join-Path $zhDir "MechrevoLite.Core.resources.dll") -Force
 
-          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
-          if (-not (Test-Path $sevenZip)) { throw "7z.exe not found" }
-          & $sevenZip x "installer-src/files/GCU/GCU.7z" "-oinstaller-src/files/GCU" -y
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $sevenZa = "${env:ProgramFiles}\7-Zip\7za.exe"
-          if (-not (Test-Path $sevenZa)) {
-            $sevenZa = $sevenZip
-          }
-          if (-not (Test-Path $sevenZa)) { throw "7za.exe/7z.exe not found" }
-          Copy-Item $sevenZa "installer-src/files/GCU/7za.exe" -Force
-
+          # 默认包不带 GCU 载荷：不需要 GCU.7z；完整包请在本地按打包须知单独构建。
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
-          & $iscc "installer-src/install_script.iss"
+          & $iscc "installer-src/install_script_nogcu.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload artifacts

@@ -8,26 +8,11 @@ namespace MechrevoLite.Contracts;
 /// </summary>
 internal static class HidStreamerEffects
 {
-    /// <summary>100+ 的 streamer 效果列表，追加在原有 HID 效果之后。</summary>
-    internal static readonly (int Mode, string Name)[] Extra =
-    {
-        (100, "呼吸 Streamer"),
-        (101, "波浪 Streamer"),
-        (102, "涟漪 Streamer"),
-        (103, "流沙 Streamer"),
-        (104, "电流 Streamer"),
-        (105, "色轮 Streamer"),
-        (106, "彩虹 Streamer"),
-        (107, "矩阵 Streamer"),
-        (108, "闪电 Streamer"),
-        (109, "火焰 Streamer"),
-        (110, "雨滴 Streamer"),
-        (111, "星光 Streamer"),
-        (112, "双向电流 Streamer"),
-        (113, "单色常亮 Streamer")
-    };
-
-    /// <summary>UI 选项编号转本地模式：基础列表已经是 0..9，只有 100+ Streamer 需要翻译。</summary>
+    /// <summary>
+    /// 界面选项编号转本地模式。
+    /// <para>⛔ 不再提供 100+ 那套附加选项：它们全部映射到基础列表已有的 0..9，
+    /// 属于同一效果的别名，列表里放着只会让人觉得"换了没反应"。编号翻译保留，兼容旧存档。</para>
+    /// </summary>
     internal static int ToLocalModeFromSelection(int effect)
         => effect >= 100 ? ToLocalMode(effect) : effect;
 

@@ -98,6 +98,7 @@
     <Compile Include="MechrevoLite.Properties\Strings.cs" />
     <EmbeddedResource Include="MechrevoLite.Properties.Strings.resx" LogicalName="MechrevoLite.Properties.Strings.resources" />
     <EmbeddedResource Include="MechrevoLite.Properties.Strings.zh-CN.resx" LogicalName="MechrevoLite.Properties.Strings.zh-CN.resources" />
+    <EmbeddedResource Include="MechrevoLite.Properties.Strings.en-US.resx" LogicalName="MechrevoLite.Properties.Strings.en-US.resources" />
     <!-- 旧 L-Mechrevo.csproj 的内嵌载荷/注册表；Core 拆分时遗漏，2026-10-26 补回 -->
     <EmbeddedResource Include="LMechrevo.model-registry.json" LogicalName="LMechrevo.model-registry.json" />
     <EmbeddedResource Include="MechrevoLite.Diagnostics\LMechrevo.gcu-payload-baseline.txt" LogicalName="LMechrevo.gcu-payload-baseline.txt" />

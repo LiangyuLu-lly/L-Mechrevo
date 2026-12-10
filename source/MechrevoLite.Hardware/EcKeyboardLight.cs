@@ -53,8 +53,76 @@ internal static class EcKeyboardLight
 	/// <summary>声明表要求隐藏亮度调节时返回 true（该机型亮度写不动）。</summary>
 	internal static bool BrightnessHidden => DeclarationRuntime.Flag("keyboardBacklight", "hideBrightness");
 
-	/// <summary>声明为“只有白光键盘”的机型：亮度只有 1~2 档，不能按单区 RGB 的那套（0~4 档 + 颜色）重放。</summary>
-	internal static bool IsWhiteOnly => DeclarationRuntime.Flag("keyboardBacklight", "whiteOnly");
+	/// <summary>机型可能同时出白光键盘与单区 RGB 两个版本：白光只是「可能」，运行时再看 0x766 bit2。</summary>
+	/// <para>bit2=1 是本机有单区键盘能力 ⇒ 走单区通道，不能因为声明了白光就按两档白光键盘处理。</para>
+	/// <para>不拿 0x78C 的白光位当判据：灯灭时那一位本来就是 0，会在打开界面时反复切换模式。</para>
+	private static long _singleZoneCheckedTicks;
+
+	private static bool _singleZoneCached;
+
+	/// <summary>0x766 bit2（单区键盘能力位）带 5 秒缓存：界面线程会反复问，不能每次都碰 EC。</summary>
+	private static bool SingleZoneCached()
+	{
+		long now = Environment.TickCount64;
+		if (now - _singleZoneCheckedTicks < 5000)
+		{
+			return _singleZoneCached;
+		}
+
+		_singleZoneCached = NucKeyboardLighting.IsSingleZone();
+		_singleZoneCheckedTicks = now;
+		return _singleZoneCached;
+	}
+
+	/// <summary>白光键盘：声明 whiteOnly 且本机没有单区键盘能力。</summary>
+	/// <summary>设置里的键盘灯类型纠偏（auto/white/single/four/perkey），auto = 不干预自动判断。</summary>
+	internal static string ForcedKindName
+	{
+		get
+		{
+			try
+			{
+				return (MechrevoLite.AppConfig.GetString("kbd_kind_override") ?? "auto").Trim().ToLowerInvariant();
+			}
+			catch
+			{
+				return "auto";
+			}
+		}
+	}
+
+	/// <summary>纠偏选了具体类型时以它为准，否则按声明 + 0x766 bit2 判。</summary>
+	internal static bool IsWhiteOnly
+	{
+		get
+		{
+			string forced = ForcedKindName;
+			if (forced == "white")
+			{
+				return true;
+			}
+
+			if (forced is "single" or "four" or "perkey")
+			{
+				return false;
+			}
+
+			return DeclarationRuntime.Flag("keyboardBacklight", "whiteOnly") && !SingleZoneCached();
+		}
+	}
+
+	/// <summary>厂商信箱驱动的白光键盘（只有亮度档，没有颜色/灯效/速度）。</summary>
+	internal static bool IsWmiWhite => DeclarationRuntime.Flag("keyboardBacklight", "wmiWhite");
+
+	/// <summary>声明表给的亮度档数（声明没写就返回 0，由调用方决定兜底）。</summary>
+	internal static int DeclaredLevelsFromManifest
+	{
+		get
+		{
+			string text = (DeclarationRuntime.Param("keyboardBacklight", "levels") ?? string.Empty).Trim();
+			return int.TryParse(text, out int levels) && levels > 0 ? levels : 0;
+		}
+	}
 
 	/// <summary>写入后是否给触发字节发脉冲（声明 latch=0 表示该机型不发）。</summary>
 	internal static bool LatchEnabled => !string.Equals(
@@ -92,6 +160,48 @@ internal static class EcKeyboardLight
 		{
 			return false;
 		}
+	}
+
+	private static bool _whiteBitLogged;
+
+	/// <summary>把 0x78C 的读数记一次，供区分白光/单区机型用；⛔ 不参与任何判定。</summary>
+	private static void LogWhiteBitOnce()
+	{
+		if (_whiteBitLogged)
+		{
+			return;
+		}
+		int value = ReadRegister();
+		if (value < 0)
+		{
+			return;
+		}
+		_whiteBitLogged = true;
+		Logger.WriteErrorIfChanged("kbd-white-bit", "[kbd-white] 0x78C=0x" + value.ToString("X2")
+			+ "（bit0=" + (((value & 0x01) != 0) ? "1" : "0") + " · bit4=" + (((value & 0x10) != 0) ? "1" : "0") + "）");
+	}
+
+	private static bool _triggerCleared;
+
+	/// <summary>
+	/// 触发字节（0x767）上如果还留着 bit5，固件会认为这次提交没被消化，之后新写入不再驱动灯。
+	/// 每进程只清一次：清掉后软件写入才能重新生效。
+	/// </summary>
+	private static void ClearStrayTriggerOnce(nint handle)
+	{
+		if (_triggerCleared)
+		{
+			return;
+		}
+		_triggerCleared = true;
+		int current = Read(handle, TriggerRegister);
+		if (current < 0 || (current & TriggerPulse) == 0)
+		{
+			return;
+		}
+		bool ok = Write(handle, TriggerRegister, (byte)(current & ~TriggerPulse));
+		Logger.WriteError("[kbd-ec] 0x767 残留 bit5（0x" + current.ToString("X2") + "）⇒ "
+			+ (ok ? "已清除，软件写入恢复" : "清除失败"));
 	}
 
 	/// <summary>只读当前寄存器值；读不到返回 -1。</summary>
@@ -154,6 +264,15 @@ internal static class EcKeyboardLight
 		{
 			return false;
 		}
+		// 白光键盘下发开关：默认放行（开机重放即靠这条）；写 1 可整条暂停，用于判定功能行错位是否和这条写入有关。
+		// AppConfig 的 wujie_skip_white_light=0 可立刻恢复下发。
+		if (IsWhiteOnly && MechrevoLite.AppConfig.Get("wujie_skip_white_light", 0) != 0)
+		{
+			Logger.WriteErrorIfChanged("kbd-ec-skip-white",
+			"[kbd-ec] 白光键盘：调试开关已跳过 0x78C 下发（wujie_skip_white_light=0 恢复）");
+			return true;
+		}
+		LogWhiteBitOnce();
 		lock (Gate)
 		{
 			nint handle = CreateFile(DevicePath, 3221225472u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
@@ -164,6 +283,7 @@ internal static class EcKeyboardLight
 			}
 			try
 			{
+				ClearStrayTriggerOnce(handle);
 				int before = Read(handle, Register);
 				if (before < 0)
 				{
@@ -191,35 +311,7 @@ internal static class EcKeyboardLight
 				{
 					targetLevel = MaxBrightnessLevel;
 				}
-				// 低 4 位作基底并清 bit1；开灯 = 基底 + bit0 使能 + 亮度位（1→0x20、2→0x40），
-				// 关灯 = 基底只置 bit1。写完再给触发字节一个 0x20 脉冲，否则固件不刷新。
-				// 写法选择（config.json 的 white_kbd_scheme，留空 = 默认位域写法）：
-				//   wujie   = 档位写 0x7AB 的 bit5~7，0x78C 只做提交
-				//   percent = 0x78C 直接写亮度百分比
-				string scheme = (MechrevoLite.AppConfig.GetString("white_kbd_scheme") ?? "").Trim().ToLowerInvariant();
-				if (scheme == "wujie" || scheme == "percent")
-				{
-					int beforeIndex = Read(handle, ModeIndexRegister);
-					bool wrote;
-					if (scheme == "percent")
-					{
-						int pct = ((targetLevel <= 0) ? 0 : ((targetLevel == 1) ? 33 : 100));
-						wrote = Write(handle, Register, (byte)pct);
-					}
-					else
-					{
-						int wantIndex = ((targetLevel <= 0) ? 0 : (((targetLevel & 0x07) << 5) | 0x01));
-						int indexValue = ((beforeIndex < 0) ? wantIndex : ((beforeIndex & 0x1F) | (wantIndex & 0xE1)));
-						wrote = Write(handle, ModeIndexRegister, (byte)indexValue);
-						wrote &= Write(handle, Register, (byte)((before & 0x0F) | ((targetLevel > 0) ? SoftwareTakeoverBit : (SoftwareTakeoverBit | PowerDisableBit))));
-					}
-					PulseTrigger(handle);
-					int afterRaw = Read(handle, Register);
-					Logger.WriteError("[kbd-ec] 键盘背光（" + scheme + "）：0x78C 0x" + before.ToString("X2") + " -> 0x" + afterRaw.ToString("X2")
-						+ "（" + DescribeLevel(targetLevel) + " · 0x7AB 0x" + ((beforeIndex < 0) ? "?" : beforeIndex.ToString("X2")) + "）"
-						+ (wrote ? " 写=成功" : " 写=失败"));
-					return wrote;
-				}
+		// 低 4 位作基底并清 bit1；开灯 = 基底 + bit4 提交位 + 档位位，关灯 = 基底只置 bit1；⛔ 不写触发字节。
 				// 机型声明 `keyboardBacklight.params.scheme` = "pf"：
 				// 亮度 = 档位位（从 bit5 起）+ bit4 提交位，电源只动 bit1，bit0 及其它低位保持原样。
 				// 只写档位位不置 bit4，固件不会把新档位应用到灯上（回读一致但灯不变）。
@@ -250,17 +342,10 @@ internal static class EcKeyboardLight
 					}
 					return pfOk;
 				}
-				// 与原厂控制台逐位一致：读取-改-写，bit4 恒置 1，档位在 bit5~7（1→0x20、2→0x40、3→0x60、4→0x80），
-				// 电源只动 bit1（1=关），bit0 与其它低位保持原样；写完后不发 0x767 脉冲。
-				int value;
-				if (targetLevel > 0)
-				{
-					value = (before & ~PowerDisableBit & ~0xE0) | SoftwareTakeoverBit | ((targetLevel & 0x07) << BrightnessShift);
-				}
-				else
-				{
-					value = before | PowerDisableBit;
-				}
+				// 位域写法：bit4 提交位、档位在 bit5~7（1→0x20、2→0x40），⛔ 不写触发字节。
+				int value = (targetLevel > 0)
+					? ((before & ~PowerDisableBit & ~0xE0) | SoftwareTakeoverBit | ((targetLevel & 0x07) << BrightnessShift))
+					: (before | PowerDisableBit);
 				bool written = Write(handle, Register, (byte)value);
 				System.Threading.Thread.Sleep(10);
 				int after = Read(handle, Register);

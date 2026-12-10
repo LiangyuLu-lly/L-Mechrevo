@@ -50,6 +50,9 @@ internal sealed class SensorService : ISensorService
     {
         MechrevoHw? hw = _backend.Hw;
         bool connected = hw != null && hw.IsConnected;
+            // EC-only 机型 GCU 离线 ⇒ IsConnected=false，但后端对象仍由本地采样泵回写；
+            // 数值有就照用，否则主界面有值、悬浮窗却是 0/空。
+            bool hwUsable = hw != null && (connected || hw.CpuFanRpm > 0 || hw.CpuFanDuty > 0 || hw.GpuFanRpm > 0 || hw.GpuFanDuty > 0);
         try
         {
             HardwareControl.LocalSensorSnapshot snap = HardwareControl.CurrentLocalSnapshot();
@@ -62,13 +65,21 @@ internal sealed class SensorService : ISensorService
             int gpuTemp = preferLocalTemp && snap.GpuTemp > 0
                 ? snap.GpuTemp
                 : Prefer(connected ? hw!.GpuTemp : -1, snap.GpuTemp);
-            int cpuFanRpm = Prefer(connected ? hw!.CpuFanRpm : -1, snap.CpuFanRpm);
-            int gpuFanRpm = Prefer(connected ? hw!.GpuFanRpm : -1, snap.GpuFanRpm);
+            int cpuFanRpm = Prefer(hwUsable ? hw!.CpuFanRpm : -1, snap.CpuFanRpm);
+            int gpuFanRpm = Prefer(hwUsable ? hw!.GpuFanRpm : -1, snap.GpuFanRpm);
             // 占空比与主窗口同一判据：只有"只报转速、没有占空比读数"的机型（FanRpmPercentDisplayMax>0）
             // 才按转速折算；其余机型仍直接用后端/本地给的占空比，⛔ 不拿 6000 去折算别人的转速。
-            int rpmFull = connected ? hw!.FanRpmPercentDisplayMax : 0;
-            int cpuDutyPercent = DutyPercentFromRpm(cpuFanRpm, rpmFull, connected ? hw!.CpuFanDuty : -1, snap.CpuFanDuty ?? 0);
-            int gpuDutyPercent = DutyPercentFromRpm(gpuFanRpm, rpmFull, connected ? hw!.GpuFanDuty : -1, snap.GpuFanDuty ?? 0);
+            int rpmFull = hwUsable ? hw!.FanRpmPercentDisplayMax : 0;
+            int cpuDutyPercent = DutyPercentFromRpm(cpuFanRpm, rpmFull, hwUsable ? hw!.CpuFanDuty : -1, snap.CpuFanDuty ?? 0);
+            int gpuDutyPercent = DutyPercentFromRpm(gpuFanRpm, rpmFull, hwUsable ? hw!.GpuFanDuty : -1, snap.GpuFanDuty ?? 0);
+            // 频率与主界面同源：本地快照是「性能计数器 → LHM → 厂商报文」三路择优结果，
+            // 厂商报文只在本地拿不到时兜底，不能反过来盖掉实时值。
+            int cpuFreqMhz = snap.CpuFrequency > 0 ? snap.CpuFrequency : (hwUsable ? hw!.CpuFrequency : -1);
+            int gpuCoreMhz = snap.GpuCoreFreq > 0 ? snap.GpuCoreFreq : (hwUsable ? hw!.GpuCoreFreq : -1);
+
+            // 悬浮窗与主窗口共用这一份快照：数值变化才落一行，便于对齐两边显示。
+            Logger.WriteErrorIfChanged("sensor-fan",
+                "[sensor] 风扇 CPU=" + cpuFanRpm + "rpm/" + cpuDutyPercent + "% · GPU=" + gpuFanRpm + "rpm/" + gpuDutyPercent + "% · 频率=" + cpuFreqMhz + "MHz · 后端可用=" + hwUsable);
             return new SensorSnapshot(
                 HardwareAvailable: true,
                 CpuTempC: cpuTemp,
@@ -79,8 +90,8 @@ internal sealed class SensorService : ISensorService
                 GpuUsagePercent: Prefer(connected ? hw!.GpuUsage : -1, snap.GpuUsage ?? 0),
                 CpuFanDutyPercent: cpuDutyPercent,
                 GpuFanDutyPercent: gpuDutyPercent,
-                CpuFrequencyMhz: Prefer(connected ? hw!.CpuFrequency : -1, snap.CpuFrequency),
-                GpuCoreFrequencyMhz: Prefer(connected ? hw!.GpuCoreFreq : -1, snap.GpuCoreFreq),
+                CpuFrequencyMhz: cpuFreqMhz,
+                GpuCoreFrequencyMhz: gpuCoreMhz,
                 FanRpmMaxForPercent: connected ? hw!.FanRpmPercentDisplayMax : 6000,
                 CpuPowerWatts: snap.CpuPower,
                 GpuPowerWatts: snap.GpuPower,

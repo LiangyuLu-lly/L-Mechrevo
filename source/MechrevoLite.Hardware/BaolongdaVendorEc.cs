@@ -46,10 +46,32 @@ namespace MechrevoLite.Hardware
         private const string EcMutexName = "Global\\Access_EC";
 
         /// <summary>允许写入的 EC RAM 地址（只在风扇接管需要的这几个上开口，避免误写别处）。</summary>
-        private static readonly int[] AllowedAddresses = { 0xB20, 0xC83C, 0xC83D };
+        private static readonly int[] AllowedAddresses =
+        {
+            0xB20,
+            0xC83C,
+            0xC83D
+        };
 
-        /// <summary>额外允许只读的地址：EC 身份与解锁寄存器（这两处⛔不走通用写路径）。</summary>
-        private static readonly int[] AllowedReadOnlyAddresses = { EcChipIdAddress, EcUnlockAddress };
+        /// <summary>额外允许只读的地址：EC 身份、解锁寄存器，以及电池/限充状态寄存器（只读，⛔ 不写）。</summary>
+        private static readonly int[] AllowedReadOnlyAddresses =
+        {
+            EcChipIdAddress,
+            EcUnlockAddress,
+            BatteryLimitWriter.SocRegister,
+            BatteryLimitWriter.ModeRegister,
+            BatteryLimitWriter.HighRegister,
+            BatteryLimitWriter.LowRegister,
+            BatteryLimitWriter.StateRegister,
+            BatteryLimitWriter.SubstateRegister,
+            BatteryLimitWriter.FlagsRegister,
+            BatteryLimitWriter.StateFlagsRegister,
+            BatteryLimitWriter.ResultRegister,
+            EcPortIo.BatteryHighParamRegister,
+            EcPortIo.BatteryLowParamRegister,
+            EcPortIo.BatteryCommandRegister,
+            EcPortIo.BatteryTriggerRegister
+        };
 
         private static bool IsAllowed(int address) => Array.IndexOf(AllowedAddresses, address) >= 0;
 
@@ -60,6 +82,7 @@ namespace MechrevoLite.Hardware
         private static bool _serviceCreated;
         private static bool _ready;
         private static bool _unavailable;
+        private static string _lastDetail = string.Empty;
         private static bool _logged;
         private static bool _unlockDone;
         private static string _unlockNote = "未尝试";
@@ -127,8 +150,34 @@ namespace MechrevoLite.Hardware
         private static GetPortValDelegate? _getPort;
         private static SetPortValDelegate? _setPort;
 
+        /// <summary>
+        /// 是否宝龙达模具：只有这些机型才加载厂商内核驱动。
+        /// <para>板号白名单是纯注册表判据；后端已判定宝龙达时同样放行。</para>
+        /// </summary>
+        internal static bool IsBaolongdaMold
+        {
+            get
+            {
+                if (_moldCached.HasValue)
+                {
+                    return _moldCached.Value;
+                }
+                bool mold = BatteryLimitPlatform.IsBaolongdaMachine() || Program.hw?.UsesBaolongda == true;
+                _moldCached = mold;
+                return mold;
+            }
+        }
+
+        private static bool? _moldCached;
+
         /// <summary>通道是否已就绪（首次调用会尝试加载驱动）。</summary>
         internal static bool IsReady => _ready;
+
+        /// <summary>已加载的厂商服务名（未加载为空串）。</summary>
+        internal static string LoadedServiceName => _loadedService;
+
+        /// <summary>最近一次加载失败的原因（成功后清空）。</summary>
+        internal static string LastFailureDetail => _lastDetail;
 
         /// <summary>尝试加载厂商驱动并初始化。失败会被记住，不再重复尝试。</summary>
         internal static bool EnsureReady()
@@ -143,11 +192,23 @@ namespace MechrevoLite.Hardware
                 {
                     return false;
                 }
+                if (!IsBaolongdaMold)
+                {
+                    _unavailable = true;
+                    _lastDetail = "非宝龙达模具 ⇒ 不加载厂商驱动";
+                    if (!_logged)
+                    {
+                        _logged = true;
+                        Logger.WriteLine("[bld-ec] " + _lastDetail);
+                    }
+                    return false;
+                }
                 try
                 {
                     if (!TryLoadDriver(out string detail))
                     {
                         _unavailable = true;
+                        _lastDetail = detail;
                         if (!_logged)
                         {
                             _logged = true;
@@ -156,12 +217,14 @@ namespace MechrevoLite.Hardware
                         return false;
                     }
                     _ready = true;
+                    _lastDetail = string.Empty;
                     Logger.WriteLine("[fan] 厂商 EC 通道已就绪（服务=" + _loadedService + "）");
                     return true;
                 }
                 catch (Exception ex)
                 {
                     _unavailable = true;
+                    _lastDetail = ex.GetType().Name + " " + ex.Message;
                     Logger.WriteLine("[fan] 厂商 EC 通道初始化异常：" + ex.GetType().Name + " " + ex.Message);
                     return false;
                 }
@@ -176,10 +239,65 @@ namespace MechrevoLite.Hardware
             {
                 return false;
             }
+            return TryReadReadyByte(address, out value);
+        }
+
+        internal static string DescribeBatteryStateForDiagnostics()
+        {
+            // 未就绪就主动加载厂商驱动（内嵌，按需释放 + 注册服务）；加载失败才如实报原因。
+            if (!IsReady && !EnsureReady())
+            {
+                return "厂商驱动加载失败：" + (LastFailureDetail.Length > 0 ? LastFailureDetail : "原因未记录");
+            }
+            // 身份寄存器不作通道判据：不限充时这些位置回读就是 0x00，能不能用只看「位置写对 + 回读一致」。
+            string Read(int address) => TryReadReadyByte(address, out byte value) ? "0x" + value.ToString("X2") : "读不到";
+            string idText = TryReadReadyByte(EcChipIdAddress, out byte id) ? "0x" + id.ToString("X2") : "读不到";
+            string verText = TryReadReadyByte(0xC411, out byte ver) ? "0x" + ver.ToString("X2") : "读不到";
+            string modeText = TryReadReadyByte(BatteryLimitWriter.ModeRegister, out byte mode)
+                ? (mode == 0x00 ? "0x00（不限充）" : "0x" + mode.ToString("X2"))
+                : "读不到";
+            return "（厂商窗口直读）芯片ID=" + idText + " · EC版本=" + verText
+                + " · SOC=" + Read(BatteryLimitWriter.SocRegister)
+                + " · 模式=" + modeText
+                + " · 上限=" + Read(BatteryLimitWriter.HighRegister)
+                + " · 下限=" + Read(BatteryLimitWriter.LowRegister)
+                + " · 状态=" + Read(BatteryLimitWriter.StateRegister)
+                + " · 子状态=" + Read(BatteryLimitWriter.SubstateRegister);
+        }
+
+        /// <summary>
+        /// 只读确认 EC 身份（芯片 ID 0x2000 与 EC 版本 0xC411）。
+        /// <para>未就绪时先加载厂商驱动；⛔ 不写任何寄存器（解锁寄存器也不碰）。</para>
+        /// </summary>
+        internal static bool TryReadEcIdentity(out byte chipId, out byte version, out string detail)
+        {
+            chipId = 0;
+            version = 0;
+            if (!EnsureReady())
+            {
+                detail = "厂商驱动未就绪：" + (LastFailureDetail.Length > 0 ? LastFailureDetail : "原因未记录");
+                return false;
+            }
+            if (!TryReadReadyByte(EcChipIdAddress, out chipId))
+            {
+                detail = "芯片 ID 0x2000 读不到";
+                return false;
+            }
+            if (!TryReadReadyByte(0xC411, out version))
+            {
+                detail = "EC 版本 0xC411 读不到（芯片 ID=0x" + chipId.ToString("X2") + "）";
+                return false;
+            }
+            detail = "芯片 ID=0x" + chipId.ToString("X2") + " · EC 版本=0x" + version.ToString("X2");
+            return chipId == EcChipIdExpected;
+        }
+
+        private static bool TryReadReadyByte(int address, out byte value)
+        {
             byte result = 0;
             bool ok = WithEcTransaction(() =>
             {
-                if (!SelectWindow(address))
+                if (!_ready || !SelectWindow(address))
                 {
                     return false;
                 }
@@ -403,17 +521,29 @@ namespace MechrevoLite.Hardware
                 && WritePort(EcIndexLowPort, low);
         }
 
+        /// <summary>驱动的端口入口是伪端口：先写 0x4E 选物理端口号，再读写 0x4F 承载该端口的数据。</summary>
+        private const int BldPortAddr = 0x4E;
+
+        private const int BldPortData = 0x4F;
+
         private static bool ReadPort(int port, out byte value)
         {
+            value = 0;
+            if (_getPort == null || _setPort == null || !_setPort((ushort)BldPortAddr, (byte)port, 1))
+            {
+                return false;
+            }
             byte local = 0;
-            bool ok = _getPort != null && _getPort((ushort)port, ref local, 1);
+            bool ok = _getPort((ushort)BldPortData, ref local, 1);
             value = local;
             return ok;
         }
 
         private static bool WritePort(int port, byte value)
         {
-            return _setPort != null && _setPort((ushort)port, value, 1);
+            return _setPort != null
+                && _setPort((ushort)BldPortAddr, (byte)port, 1)
+                && _setPort((ushort)BldPortData, value, 1);
         }
 
         /// <summary>

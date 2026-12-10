@@ -56,29 +56,44 @@ internal sealed class PerfModeBackend : IPerfModeBackend
 		return max <= 0 || max > ScreenControl.MIN_RATE;
 	}
 
+	/// <summary>机型身份里带「无界」/WUJIE：固件没有独立自定义槽位。</summary>
+	private static bool NoFirmwareCustomSlotIdentity()
+	{
+		var caps = MechrevoLite.Contracts.MechrevoDeviceCapabilities.Current;
+		string text = ((caps.Model ?? string.Empty) + "|" + (caps.BaseboardProduct ?? string.Empty)
+			+ "|" + (caps.SystemFamily ?? string.Empty) + "|" + (caps.SystemSku ?? string.Empty)).ToUpperInvariant();
+		return text.Contains("WUJIE") || text.Contains("无界");
+	}
+
 	public static PerfModeCapabilities CapabilitiesFrom(MechrevoHw hw)
 	{
 		ArgumentNullException.ThrowIfNull(hw, "hw");
 		// 这里改成 **只读缓存值** IsReadyCached（ 不触发探测）——
 		bool wujieApu = hw.WujieSmuApu;
 		bool xingyaoApu = hw.XingyaoAmdSmuApu;
-		bool smuCustomApu = wujieApu || xingyaoApu;
+		// 启动早期能力位可能还没就绪（wujieApu 暂为 false）：按机型身份兜一层，
+		// 否则会走固件槽写入，把 EC 的 0x767/0x706 一起改掉，功能行判据随之变化。
+		bool smuCustomApu = wujieApu || xingyaoApu || NoFirmwareCustomSlotIdentity();
 		// 星耀 Intel PTL：没有 GCU 固件槽，自定义 PL1/PL2 走本机 MSR。
 		bool intelXingyaoMsr = MechrevoLite.Hardware.CpuVendor.IsIntel
 			&& MechrevoLite.Hardware.XingyaoPmc2.IsXingyaoPlatform()
 			&& !hw.IsNucUmiFamily;
 		// 宝龙达 30 系保持原「只读缓存」判据（行为逐位不变）
-		bool smuReady = (hw.IsBaolongda30Series && SmuAvailability.IsReadyCached) || (smuCustomApu && SmuAvailability.IsReady);
+		bool smuReady = ((hw.IsBaolongda30Series || MechrevoLite.Hardware.CustomModeRoute.DeclaredSmu) && SmuAvailability.IsReadyCached) || (smuCustomApu && SmuAvailability.IsReady);
 		// 风扇曲线入口：GCU 回传过风扇表、无界 SMU、五点表、或同方 EC 直连（曲线走本机风扇表，不需要 GCU 在线）。
 		// 原来只判前三条 ⇒ EC 直连机器在 GCU 不可用后入口直接消失（曲线其实写得进去）。
 		// ⚠️ 不能用 hw.IsConnected：它判的是 GCU/MQTT 连着，EC 直控机器恰好是 false。
 		bool fanCurveEcLocal = !hw.UsesBaolongda && MechrevoLite.Hardware.GcuEcMode.IsEcMode
 			&& MechrevoLite.Hardware.AcpiDriverEc.IsAvailable();
 		bool fanCurveDeclared = !MechrevoLite.Hardware.DeclarationRuntime.Flag("fanCurve", "disabled");
+		bool fanCurveGcu = hw.IsTongfangFamily && hw.IsGcuConnected
+			&& FeatureGate.ResolveSupportOrLegacy(FeatureId.FanCurve, hw, hw.FanCurveSeen);
 		bool fanCurveSupported = fanCurveDeclared
-			&& (hw.FanCurveSeen || hw.WujieSmuApu || MechrevoLite.Hardware.EcFanFivePoint.InUse || fanCurveEcLocal);
+			&& (hw.IsTongfangFamily && hw.IsGcuConnected
+				? fanCurveGcu
+				: hw.FanCurveSeen || hw.WujieSmuApu || MechrevoLite.Hardware.EcFanFivePoint.InUse || fanCurveEcLocal);
 		string fanGateText = "[fan] 曲线入口判定：声明未禁用=" + fanCurveDeclared + " · GCU 风扇表=" + hw.FanCurveSeen
-			+ " · 无界SMU=" + hw.WujieSmuApu + " · 五点表=" + MechrevoLite.Hardware.EcFanFivePoint.InUse
+			+ " · GCU 曲线能力=" + fanCurveGcu + " · 无界SMU=" + hw.WujieSmuApu + " · 五点表=" + MechrevoLite.Hardware.EcFanFivePoint.InUse
 			+ " · EC模式=" + MechrevoLite.Hardware.GcuEcMode.IsEcMode
 			+ " · EC可访问=" + MechrevoLite.Hardware.AcpiDriverEc.IsAvailable()
 			+ " · 非宝龙达=" + !hw.UsesBaolongda
@@ -309,8 +324,6 @@ internal sealed class PerfModeBackend : IPerfModeBackend
 
 	private bool ApplyBaolongdaFanCurve(bool cpu, int[] dutyPercent)
 	{
-		// 宝龙达曲线也允许走厂商驱动 EC 通道（与强冷同一出口），避免"点过强冷才启用"的副作用。
-		MechrevoLite.Hardware.FanWriter.EnableVendorChannel();
 		if (dutyPercent == null || dutyPercent.Length != 16)
 		{
 			return false;

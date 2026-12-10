@@ -7,6 +7,8 @@ namespace MechrevoLite.Hardware;
 /// A 面 EC Logo 下发（与灯带同一路）：颜色 0x769-0x76B、效果与亮度档 0x7AB、提交位 0x78C、触发位 0x767。
 /// <para>每个字节都按位读-改-写，只动自己那几位；任一字节读不到就整条不写。
 /// 0x7AB 只动 bit0（使能）与 bit7-5（亮度档），bit1-4 是其它通道的状态位，一律保持原值。</para>
+/// <para>0x767 只置 Logo 位（bit6）与彩虹位（bit7），<b>不碰 bit5</b>：bit5 是键盘背光的提交位，
+/// 置了会让固件认为键盘那次提交没被消化，之后键盘写入不再驱动灯（灯必须重新开关才恢复）。</para>
 /// </summary>
 internal static class EcLogoLight
 {
@@ -19,6 +21,9 @@ internal static class EcLogoLight
 	internal const int RgbBlueAddress = 0x76B;
 
 	/// <summary>0x78C bit4 = 提交；bit1 = 电源轨（0 = 使能）；bit0 = 单色白键盘。</summary>
+	/// <summary>本进程是否真正写过 EC Logo 寄存器；0x7AB bit0 是我们自己置的使能位，写过之后不能当能力证据。</summary>
+	internal static bool OwnWriteDone { get; private set; }
+
 	internal const byte CommitBit = 0x10;
 	internal const byte PowerRailBit = 0x02;
 
@@ -82,7 +87,9 @@ internal static class EcLogoLight
 				0,
 				0,
 				0,
-				(byte)(EcTriggerByte.Logo | EcTriggerByte.Latch),
+				// 只置 Logo 自己的位：0x767 的 bit5（Latch）是键盘背光的提交位，
+				// 置了会让固件认为键盘那次提交没被消化，之后键盘写入不再驱动灯。
+				EcTriggerByte.Logo,
 				EcTriggerByte.Rainbow);
 		}
 
@@ -93,18 +100,35 @@ internal static class EcLogoLight
 		{
 			byte code = NearestPalette(colorArgb);
 			return new Plan(targetMode, committed, (byte)((rgbControl & 0xF8) | code), 0, 0, 0,
-				(byte)(EcTriggerByte.Logo | EcTriggerByte.Latch), EcTriggerByte.Rainbow);
+				EcTriggerByte.Logo, EcTriggerByte.Rainbow);
 		}
 		if (style == 0)
 		{
 			return new Plan(targetMode, committed, (byte)(rgbControl & 0xF8), 0, 0, 0,
-				(byte)(EcTriggerByte.Logo | EcTriggerByte.Latch | EcTriggerByte.Rainbow), 0);
+				(byte)(EcTriggerByte.Logo | EcTriggerByte.Rainbow), 0);
 		}
 
 		Color color = Color.FromArgb(colorArgb);
 		return new Plan(targetMode, committed, (byte)(rgbControl & 0xF8),
 			color.R * 50 / 255, color.G * 50 / 255, color.B * 50 / 255,
-			(byte)(EcTriggerByte.Logo | EcTriggerByte.Latch), EcTriggerByte.Rainbow);
+			EcTriggerByte.Logo, EcTriggerByte.Rainbow);
+	}
+
+	internal static bool? ReadPower()
+	{
+		return AcpiDriverEc.TryReadMany([ModeIndexAddress, BacklightWhiteAddress], out byte[] state)
+			? DecodePower(state[0], state[1])
+			: null;
+	}
+
+	internal static bool? DecodePower(byte mode, byte white)
+	{
+		int brightness = mode >> 5;
+		if ((mode & 0x01) == 0 || (white & 0x01) != 0 || brightness >= BrightnessMap.Length)
+		{
+			return null;
+		}
+		return brightness > 0 && (white & PowerRailBit) == 0;
 	}
 
 	internal static bool TryApply(string effect, bool on, int brightness, int speed, int colorArgb, out string detail, bool dryRun = false)
@@ -155,7 +179,14 @@ internal static class EcLogoLight
 				& AcpiDriverEc.TryWriteByte(BacklightWhiteAddress, plan.BacklightWhite);
 		}
 
+		OwnWriteDone = true;
 		string mismatch = Verify(plan, on && brightness > 0);
+		// 触发字节回读：bit5 是键盘/风扇/性能档共用的提交位，这一路不应留下它。
+		if (EcTriggerByte.TryRead(out byte trigger) && (trigger & EcTriggerByte.Latch) != 0)
+		{
+			mismatch = (mismatch.Length > 0 ? mismatch + " · " : string.Empty)
+				+ "0x767 残留提交位 bit5（0x" + trigger.ToString("X2") + "）";
+		}
 		if (mismatch.Length > 0)
 		{
 			ok = false;
@@ -197,7 +228,8 @@ internal static class EcLogoLight
 		{
 			return 2;
 		}
-		if (string.Equals(effect, "Rainbow", StringComparison.OrdinalIgnoreCase))
+		if (string.Equals(effect, "Rainbow", StringComparison.OrdinalIgnoreCase)
+			|| string.Equals(effect, "ColorMarquee", StringComparison.OrdinalIgnoreCase))
 		{
 			return 0;
 		}

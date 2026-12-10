@@ -159,7 +159,13 @@ public static class RuntimeModelSupport
 		try
 		{
 			hit = BaolongdaBackend.IsBaolongdaModelWhitelisted(out string note);
-			if (!hit)
+			if (!hit && T14Mold.IsMold(out string t14Note))
+			{
+				hit = true;
+				note = "T14 系列（" + t14Note + "）";
+				Logger.WriteLine("模型支持判定：⭐ 静态板号判据命中 T14 系列 ⇒ 按宝龙达通道处理 ✅ —— " + note);
+			}
+			else if (!hit)
 			{
 				Logger.WriteLine("模型支持判定：⭐ 静态板号判据**未命中** ⇒ ⭐ 按非宝龙达处理 ✅（⭐ 安全方向 ✅）：" + note);
 			}

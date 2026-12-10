@@ -23,9 +23,9 @@ internal static class LightingIdleTimerPolicy
 {
 	/// <summary>按当前事实决定同步动作。</summary>
 	/// <param name="localSeconds">本地配置的秒数（0 = 关闭）。</param>
-	/// <param name="backendMinutes">后端上报的分钟数（-1 = 还没收到）。</param>
+	/// <param name="backendSeconds">后端上报的秒数（-1 = 还没收到）。</param>
 	/// <param name="explicitChange">本次是否是用户刚改设置触发的同步。</param>
-	internal static IdleTimerAction Decide(int localSeconds, int backendMinutes, bool explicitChange)
+	internal static IdleTimerAction Decide(int localSeconds, int backendSeconds, bool explicitChange)
 	{
 		if (explicitChange)
 		{
@@ -36,12 +36,12 @@ internal static class LightingIdleTimerPolicy
 			// 本地是"关闭"：不主动改后端，避免把后端原有的计时直接抹掉。
 			return IdleTimerAction.Nothing;
 		}
-		if (backendMinutes < 0)
+		if (backendSeconds < 0)
 		{
 			// 还没读到后端值：以本地为准推一次（否则用户设置永远不生效）。
 			return IdleTimerAction.PushLocal;
 		}
-		int backendSeconds = backendMinutes * 60;
+		
 		if (backendSeconds == localSeconds)
 		{
 			return IdleTimerAction.Nothing;

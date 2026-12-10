@@ -107,6 +107,9 @@ internal interface ILightingService
     /// </summary>
     bool? ResolveKeyboardSwitchState();
 
+    /// <summary>按 Logo 灯的控制通道回读电源。EC 读不到时保留未知状态。</summary>
+    bool? ResolveLogoSwitchState(bool? reportedPower);
+
     /// <summary>
     /// 键盘灯**真实回读**（只读）：只有 EC 单区/白光有回读通道。
     /// <para>EC 模式的 HID 单键没有回读，返回 false（调用方据此跳过"保活"，⛔ 不拿镜像当硬件真值）。</para>
@@ -379,9 +382,9 @@ internal sealed class LightingService : ILightingService
                 Logger.WriteError("[light-idle] 本地值非法：" + seconds + " 秒 ⇒ 归一到 " + snapped + " 秒");
                 seconds = snapped;
             }
-            int backendMinutes = _backend.Hw?.CloseTimerMinutes ?? -1;
-            IdleTimerAction action = LightingIdleTimerPolicy.Decide(seconds, backendMinutes, userChanged);
-            string backendText = backendMinutes < 0 ? "(未知)" : backendMinutes + " 分钟";
+            int backendSeconds = _backend.Hw?.CloseTimerMinutes ?? -1;
+            IdleTimerAction action = LightingIdleTimerPolicy.Decide(seconds, backendSeconds, userChanged);
+            string backendText = backendSeconds < 0 ? "(未知)" : backendSeconds + " 秒";
             if (action == IdleTimerAction.Nothing)
             {
                 Logger.WriteErrorIfChanged("light-idle-skip", "[light-idle] 跳过推送：本地=" + seconds + " 秒 · 后端=" + backendText);
@@ -389,7 +392,7 @@ internal sealed class LightingService : ILightingService
             }
             if (action == IdleTimerAction.AdoptGcu)
             {
-                int adopted = backendMinutes * 60;
+                int adopted = backendSeconds;
                 if (!LightingIdleTimerPolicy.IsKnown(adopted))
                 {
                     // 后端值不在档位表内（可能是别处写进去的异常值）⇒ 不采用，避免把"10 分钟"变成几小时。
@@ -449,9 +452,27 @@ internal sealed class LightingService : ILightingService
         FeatureId.Lightbar, _backend.Probe?.SupportsLightbar == true,
         static (probe, effect) => probe.SetLightbarEffectAsync(effect), effectId, WpfStrings.LightChannelLightbar);
 
-    public Task<ServiceResult> SetLogoEffectAsync(string effectId) => RunProbeGatedAsync(
-        FeatureId.LogoLight, _backend.Probe?.Hw?.SupportsLogoLight == true,
-        static (probe, effect) => probe.SetLogoEffectAsync(effect), effectId, WpfStrings.LightChannelLogo);
+    public Task<ServiceResult> SetLogoEffectAsync(string effectId)
+    {
+        BackendProbe? probe = _backend.Probe;
+        if (probe == null)
+        {
+            return Task.FromResult(ServiceResult.Fail(WpfStrings.OriginalStyleWindow_xaml_Text_51));
+        }
+        FeatureDecision route = FeatureGate.Get(FeatureId.LogoLight, probe.Hw);
+        if (route.IsSupported && route.Channel == BackendChannel.Ec)
+        {
+            MechrevoLite.Contracts.LightChannelSettings saved = LightingSettingsStore.Load(LightingTopics.Logo, effectId);
+            bool ok = TryApplyLocalLogo(route, effectId, true, Math.Max(1, saved.Light), saved.Speed,
+                saved.ColorArgb, out string detail);
+            return Task.FromResult(ok
+                ? ServiceResult.Success(WpfStrings.LightSavedApplied)
+                : ServiceResult.Fail(WpfStrings.LightSavedUnconfirmed + "（" + detail + "）"));
+        }
+        return RunProbeGatedAsync(
+            FeatureId.LogoLight, probe.Hw?.SupportsLogoLight == true,
+            static (backend, effect) => backend.SetLogoEffectAsync(effect), effectId, WpfStrings.LightChannelLogo);
+    }
 
     public Task<ServiceResult> SetHingeEffectAsync(string effectId) => RunProbeGatedAsync(
         FeatureId.HingeLight, _backend.Probe?.SupportsHingeLight == true,
@@ -514,6 +535,14 @@ internal sealed class LightingService : ILightingService
         {
             return ServiceResult.Fail(WpfStrings.LightPowerFailed);
         }
+        if (string.Equals(topic, LightingTopics.Logo, StringComparison.Ordinal))
+        {
+            FeatureDecision route = FeatureGate.Get(FeatureId.LogoLight, probe.Hw);
+            if (route.Channel == BackendChannel.Ec)
+            {
+                return ApplyLogoEcPower(route, on);
+            }
+        }
         try
         {
             bool ok = await probe.SetLightPowerAsync(topic, on).ConfigureAwait(false);
@@ -553,7 +582,8 @@ internal sealed class LightingService : ILightingService
         FeatureGateShadow.LogFeature(feature.Value, probe.Hw, legacySupport, "app-intent-power", "dispatch");
         if (!FeatureGate.ResolveSupportOrLegacy(feature.Value, probe.Hw, legacySupport))
         {
-            return ServiceResult.Fail(WpfStrings.LightPowerFailed);
+            // 失败要带声明理由（例如「GCU 未连接」），否则界面只剩一句「失败」，看不出走哪条通道。
+            return ServiceResult.Fail(WpfStrings.LightPowerFailed + UnsupportedReason(feature.Value, probe.Hw));
         }
         return await SetLightPowerAsync(intent.Topic, intent.On).ConfigureAwait(false);
     }
@@ -595,19 +625,20 @@ internal sealed class LightingService : ILightingService
             }
             if (!FeatureGate.ResolveSupportOrLegacy(feature.Value, probe.Hw, legacySupport))
             {
-                return ServiceResult.Fail(WpfStrings.LightPowerFailed);
+                return ServiceResult.Fail(WpfStrings.LightPowerFailed + UnsupportedReason(feature.Value, probe.Hw));
             }
-            if (feature == FeatureId.LogoLight
-                && FeatureGate.Get(FeatureId.LogoLight, probe.Hw).Channel == BackendChannel.Ec)
+            if (feature == FeatureId.LogoLight)
             {
-                int ecLight = intent.On ? Math.Max(1, intent.Light) : 0;
-                bool ecOk = EcLogoLight.TryApply(intent.Effect, intent.On, ecLight, intent.Speed, intent.ColorArgb,
-                    out string ecDetail, IteLightingLocal.LogoChannelOverride == 3);
-                Logger.WriteError("[ec-logo] 交互下发 " + intent.Topic + " on=" + intent.On
-                    + " ⇒ " + (ecOk ? "OK" : "失败：" + ecDetail));
-                return ecOk
-                    ? ServiceResult.Success(intent.On ? WpfStrings.LightSavedApplied : WpfStrings.LightPowerOff)
-                    : ServiceResult.Fail(WpfStrings.LightSavedUnconfirmed);
+                FeatureDecision route = FeatureGate.Get(FeatureId.LogoLight, probe.Hw);
+                if (route.Channel == BackendChannel.Ec)
+                {
+                    int ecLight = intent.On ? Math.Max(1, intent.Light) : 0;
+                    bool ecOk = TryApplyLocalLogo(route, intent.Effect, intent.On, ecLight, intent.Speed, intent.ColorArgb,
+                        out string ecDetail);
+                    return ecOk
+                        ? ServiceResult.Success(intent.On ? WpfStrings.LightSavedApplied : WpfStrings.LightPowerOff)
+                        : ServiceResult.Fail(WpfStrings.LightSavedUnconfirmed + "（" + ecDetail + "）");
+                }
             }
             if (!intent.On)
             {
@@ -719,6 +750,15 @@ internal sealed class LightingService : ILightingService
     }
 
     /// <inheritdoc />
+    public bool? ResolveLogoSwitchState(bool? reportedPower)
+    {
+        FeatureDecision route = FeatureGate.Get(FeatureId.LogoLight, _backend.Hw);
+        return route.IsSupported && route.Channel == BackendChannel.Ec
+            ? EcLogoLight.ReadPower()
+            : reportedPower;
+    }
+
+    /// <inheritdoc />
     public (bool PowerOn, bool PowerExplicit) LoadChannelPower(string topic)
     {
         LightChannelSettings settings = LightingSettingsStore.Load(topic, "Single");
@@ -750,6 +790,11 @@ internal sealed class LightingService : ILightingService
     /// <inheritdoc />
     public bool ResolveChannelSupport(string topic, bool legacySupport, string callSite)
     {
+        if (LightPreviewMode.Enabled)
+        {
+            // 预览版：所有灯光通道都按可用显示，便于在没有灯带/LOGO 的机器上截图。
+            return true;
+        }
         FeatureId? feature = FeatureForLightTopic(topic);
         if (feature == null)
         {
@@ -778,7 +823,7 @@ internal sealed class LightingService : ILightingService
     public bool EcKeyboardHid => EcKeyboardFacts.Hid;
 
     /// <inheritdoc />
-    public bool EcKeyboardWhite => EcKeyboardFacts.White;
+    public bool EcKeyboardWhite => EcKeyboardFacts.White || MechrevoLite.Hardware.EcKeyboardLight.IsWhiteOnly;
 
     /// <inheritdoc />
     public bool EcKeyboardSingleZone => EcKeyboardFacts.SingleZone;
@@ -814,6 +859,40 @@ internal sealed class LightingService : ILightingService
         return GcuEcKeyboard.ApplyHotkeyBrightness(level);
     }
 
+    /// <summary>Logo 走 A 面 EC 通道时的开关：沿用已保存的效果/亮度，只改电源位。</summary>
+    private static ServiceResult ApplyLogoEcPower(FeatureDecision route, bool on)
+    {
+        try
+        {
+            MechrevoLite.Contracts.LightChannelSettings saved = MechrevoLite.Hardware.LightingSettingsStore.Load(LightingTopics.Logo, "Single");
+            int light = on ? Math.Max(1, saved.Light) : 0;
+            bool ok = TryApplyLocalLogo(route, saved.Effect ?? "Single", on, light, saved.Speed, saved.ColorArgb,
+                out string detail);
+            return ok
+                ? ServiceResult.Success(on ? WpfStrings.LightPowerOn : WpfStrings.LightPowerOff)
+                : ServiceResult.Fail(WpfStrings.LightPowerFailed + "（" + detail + "）");
+        }
+        catch (Exception ex)
+        {
+            return ServiceResult.Fail(WpfStrings.LightPowerExceptionPrefix + ex.GetType().Name);
+        }
+    }
+
+    /// <summary>把功能不支持时的声明理由拼到失败提示后面（没有理由就不加）。</summary>
+    private static string UnsupportedReason(FeatureId feature, MechrevoHw? hw)
+    {
+        try
+        {
+            FeatureDecision decision = FeatureGate.Get(feature, hw);
+            string reason = string.IsNullOrWhiteSpace(decision.Reason) ? decision.Channel.ToString() : decision.Reason;
+            return string.IsNullOrWhiteSpace(reason) ? "" : "（" + reason + "）";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
     /// <inheritdoc />
     public bool LocalLightbarSupported => GcuEcExperimental.LocalLightbar;
 
@@ -835,17 +914,53 @@ internal sealed class LightingService : ILightingService
         }
         if (string.Equals(topic, LightingTopics.Logo, StringComparison.Ordinal))
         {
-            if (IteLightingLocal.LogoChannelOverride == 2)
+            if (_backend.Hw is not { } hw)
             {
-                return EcLogoLight.TryApply(effect, on, light, speed, colorArgb, out detail);
+                detail = WpfStrings.OriginalStyleWindow_xaml_Text_51;
+                return false;
             }
-            return IteLightingLocal.TryApplyLogo(effect, on, light, speed, colorArgb, out detail);
+            FeatureDecision route = FeatureGate.Get(FeatureId.LogoLight, hw);
+            return TryApplyLocalLogo(route, effect, on, light, speed, colorArgb, out detail);
         }
         if (string.Equals(topic, LightingTopics.Hinge, StringComparison.Ordinal))
         {
             return IteLightingLocal.TryApplyHinge(effect, on, light, speed, colorArgb, out detail);
         }
         detail = "不支持的通道：" + topic;
+        return false;
+    }
+
+    private static bool TryApplyLocalLogo(FeatureDecision route, string effect, bool on, int light, int speed,
+        int colorArgb, out string detail)
+    {
+        string channel = route.Channel switch
+        {
+            BackendChannel.Ec => "EC",
+            BackendChannel.LocalHid => "HID",
+            _ => route.Channel.ToString()
+        };
+        Logger.WriteLineIfChanged("light-logo-route",
+            "[light-local] Logo 通道 = " + channel + "（" + route.State + " · " + route.Reason + "）");
+
+        if (route.IsSupported)
+        {
+            switch (route.Channel)
+            {
+                case BackendChannel.Ec:
+                    if (IteLightingLocal.LogoChannelOverride != 2 && !EcLogoCapability.Supported)
+                    {
+                        detail = "EC Logo 能力校验未通过（" + EcLogoCapability.Detail + "）";
+                        Logger.WriteLineIfChanged("light-logo-blocked", "[ec-logo] " + detail);
+                        return false;
+                    }
+                    return EcLogoLight.TryApply(effect, on, light, speed, colorArgb, out detail,
+                        dryRun: IteLightingLocal.LogoChannelOverride == 3);
+                case BackendChannel.LocalHid:
+                    return IteLightingLocal.TryApplyLogo(effect, on, light, speed, colorArgb, out detail);
+            }
+        }
+
+        detail = "无可用的本地 Logo 通道（" + route.Reason + "）";
         return false;
     }
 

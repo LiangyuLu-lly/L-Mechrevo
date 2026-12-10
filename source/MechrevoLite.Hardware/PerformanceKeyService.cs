@@ -2,15 +2,16 @@ using System;
 using System.Management;
 using System.Threading;
 
-namespace L_Mechrevo.WpfP0.Services;
+namespace MechrevoLite.Hardware;
 
 /// <summary>
 /// NUC / UMI 独立性能键：监听 ACPI WMI 事件，ULong=176。
-/// 只读事件，不依赖厂商 WCF；模式切换仍由窗口调用现有 GCU 路径。
+/// 读取并分发 ACPI 事件，由订阅方处理按键意图。
 /// </summary>
 internal sealed class PerformanceKeyService : IDisposable
 {
     internal const int PerformanceKeyCode = 176;
+    private const int MicrophoneKeyCode = 183;
     /// <summary>部分机型把同一按键报到 192(SC_SwitchOC) / 201(SC_CustomMode)，一并当性能键处理。</summary>
     private static readonly int[] PerformanceKeyAliases = new int[2] { 192, 201 };
     private ManagementEventWatcher? _watcher;
@@ -179,7 +180,17 @@ internal sealed class PerformanceKeyService : IDisposable
     {
         try
         {
+            if (Volatile.Read(ref _started) == 0)
+            {
+                return;
+            }
             System.Threading.Interlocked.Increment(ref _eventCount);
+            if (code == MicrophoneKeyCode)
+            {
+                MechrevoLite.Helpers.MicrophoneService.ToggleFromHotkey();
+                Logger.WriteErrorIfChanged("acpi-code-" + code, "[acpi] 收到 ACPI ULong=" + code);
+                return;
+            }
             try
             {
                 AcpiCode?.Invoke(code);

@@ -23,6 +23,15 @@ internal sealed class TongfangGcuBackend : IBackendModule
 			logo = new FeatureDeclaration(FeatureAvailability.Supported, BackendChannel.Ec,
 				"用户指定 A 面 EC Logo", new[] { "settings:logo_channel=ec" });
 		}
+		else if (GcuEcExperimental.Enabled
+			&& string.Equals(DeclarationRuntime.ChannelOf("logoLight"), "ec", System.StringComparison.Ordinal)
+			&& EcLogoCapability.Supported)
+		{
+			// 声明表把 logoLight 绑到 ec，且本机正跑 EC 模式、硬件也认这个通道 ⇒ 走 A 面 EC 通道（0x7AB/0x78C/0x7C5）。
+			logo = new FeatureDeclaration(FeatureAvailability.Supported, BackendChannel.Ec,
+				"声明 logoLight=ec（EC 模式 · " + EcLogoCapability.Detail + "）",
+				new[] { "manifest:logoLight=ec", "mode:ec", "ec:ALogo" });
+		}
 		else if (!probe.GcuConnected)
 		{
 			logo = new FeatureDeclaration(FeatureAvailability.Unknown, BackendChannel.None,

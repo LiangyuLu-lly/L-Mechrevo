@@ -261,7 +261,7 @@
                             </ToggleButton>
                             <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}"
                                    Placement="Bottom" AllowsTransparency="True" PopupAnimation="Fade" Focusable="False">
-                                <Border Background="{DynamicResource CardBrush}" BorderBrush="{DynamicResource CardBorderBrush}"
+                                <Border Background="{DynamicResource PopupBrush}" BorderBrush="{DynamicResource CardBorderBrush}"
                                         BorderThickness="1" CornerRadius="7" Margin="0,3,0,0" Padding="3"
                                         Width="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
                                     <ScrollViewer MaxHeight="220">
@@ -408,7 +408,9 @@
             <!-- 自绘标题栏：标题 + 关闭 -->
             <Grid Grid.Row="0" Background="Transparent">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Image x:Name="TitleIconImage" Source="Assets/Icons/app.png" Width="18" Height="18" Margin="0,0,8,0" />
+                    <Border Width="18" Height="18" CornerRadius="5" Background="{DynamicResource TextBrush}" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <TextBlock Text="L" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource WindowBgBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
                     <TextBlock Text="{x:Static loc:WpfStrings.OriginalStyleWindow_Text_24}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
                 </StackPanel>
                 <Button x:Name="TitleCloseButton" Content="✕" Width="44" Height="34" HorizontalAlignment="Right"
@@ -707,11 +709,11 @@
                         </Grid>
                         <StackPanel x:Name="ChargeLimitInputRow" Orientation="Horizontal" Margin="0,6,0,0">
                             <TextBlock Text="{x:Static loc:WpfStrings.OriginalStyleWindow_Text_11}" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="ChargeLimitLowBox" Text="60" Width="56" Height="26" VerticalContentAlignment="Center" Margin="0,0,10,0"
+                            <TextBox x:Name="ChargeLimitLowBox" Text="60" Width="56" Height="26" VerticalContentAlignment="Center" Margin="0,0,10,0" TextChanged="ChargeLimitBox_TextChanged"
                                      Background="{DynamicResource InputBrush}" Foreground="{DynamicResource TextBrush}"
                                      BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="5,0" />
                             <TextBlock Text="{x:Static loc:WpfStrings.OriginalStyleWindow_Text_10}" Style="{StaticResource MutedText}" VerticalAlignment="Center" Margin="0,0,4,0" />
-                            <TextBox x:Name="ChargeLimitHighBox" Text="80" Width="56" Height="26" VerticalContentAlignment="Center"
+                            <TextBox x:Name="ChargeLimitHighBox" Text="80" Width="56" Height="26" VerticalContentAlignment="Center" TextChanged="ChargeLimitBox_TextChanged"
                                      Background="{DynamicResource InputBrush}" Foreground="{DynamicResource TextBrush}"
                                      BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1" Padding="5,0" />
                         </StackPanel>
@@ -820,8 +822,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="{x:Static loc:WpfStrings.OriginalStyleWindow_Text_5}" Style="{StaticResource RowLabel}" />
-                            <CheckBox x:Name="KeyboardLightSwitch" Grid.Column="1" Style="{StaticResource HeaderSwitch}" Margin="0,0,8,0" VerticalAlignment="Center" Click="KeyboardLightSwitch_Click" />
-                            <ComboBox x:Name="KeyboardEffectCombo" Grid.Column="2" Style="{StaticResource RoundCombo}" Margin="0,0,8,0" SelectionChanged="KeyboardEffectCombo_SelectionChanged" />
+                            <CheckBox x:Name="KeyboardLightSwitch" Grid.Column="1" Style="{StaticResource HeaderSwitch}" FocusVisualStyle="{x:Null}" Margin="0,0,8,0" VerticalAlignment="Center" Click="KeyboardLightSwitch_Click" />
+                            <ComboBox x:Name="KeyboardEffectCombo" Grid.Column="2" Style="{StaticResource RoundCombo}" FocusVisualStyle="{x:Null}" Margin="0,0,8,0" SelectionChanged="KeyboardEffectCombo_SelectionChanged" />
                             <Button x:Name="KeyboardLightEditButton" Grid.Column="3" Content="{x:Static loc:WpfStrings.LightSyncEditButton_Content}" Style="{StaticResource MiniButton}" Click="KeyboardLightEdit_Click" />
                         </Grid>
                         <Grid x:Name="LightStripRow" Margin="0,4,0,0">
@@ -918,10 +920,13 @@
                             </StackPanel>
                         </Button>
                         <Button Style="{StaticResource DockButton}" Click="DockButton_Click" Tag="检查更新">
-                            <StackPanel>
-                                <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
-                                <TextBlock Text="{x:Static loc:WpfStrings.CheckUpdateButton_Content}" FontSize="10" HorizontalAlignment="Center" Margin="0,2,0,0" />
-                            </StackPanel>
+                            <Grid>
+                                <StackPanel>
+                                    <TextBlock Text="&#xE895;" FontFamily="Segoe MDL2 Assets" FontSize="15" HorizontalAlignment="Center" Foreground="{DynamicResource MutedBrush}" />
+                                    <TextBlock Text="{x:Static loc:WpfStrings.CheckUpdateButton_Content}" FontSize="10" HorizontalAlignment="Center" Margin="0,2,0,0" />
+                                </StackPanel>
+                                <Ellipse x:Name="DockUpdateDot" Width="8" Height="8" Fill="#EF4444" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,0,2,0" Visibility="Collapsed" />
+                            </Grid>
                         </Button>
                         <Button Style="{StaticResource DockButton}" Click="DockButton_Click" Tag="设置">
                             <StackPanel>

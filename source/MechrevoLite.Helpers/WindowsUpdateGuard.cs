@@ -390,9 +390,11 @@ internal static class WindowsUpdateGuard
 				Logger.WriteLine($"{exe} {string.Join(' ', args)} start failed: process is null");
 				return -1;
 			}
-			string stdout = p.StandardOutput.ReadToEnd();
-			string stderr = p.StandardError.ReadToEnd();
-			p.WaitForExit();
+			if (!ProcessHelper.TryCollectOutput(p, 30_000, out string stdout, out string stderr))
+			{
+				Logger.WriteLine($"{exe} {string.Join(' ', args)} timed out");
+				return -1;
+			}
 			int exitCode = p.ExitCode;
 			string text = $"{exe} {string.Join(' ', args)} exit={exitCode}";
 			if (stdout.Trim().Length > 0)

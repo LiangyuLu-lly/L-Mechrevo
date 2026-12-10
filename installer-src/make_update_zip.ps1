@@ -12,7 +12,8 @@ param(
     [Parameter(Mandatory = $true)][string]$SourceDir,
     [Parameter(Mandatory = $true)][string]$Output,
     [Parameter(Mandatory = $true)]$Files,
-    $ExtraFiles = @()
+    $ExtraFiles = @(),
+    [string]$Version = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +59,12 @@ foreach ($extra in $ExtraFiles) {
     Copy-Checked $extra $entryName
 }
 
-$manifest = [ordered]@{ generated = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); files = $manifestFiles }
+$manifest = [ordered]@{}
+if (-not [string]::IsNullOrWhiteSpace($Version)) {
+    $manifest['version'] = $Version.Trim()
+}
+$manifest['generated'] = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+$manifest['files'] = $manifestFiles
 $manifestJson = $manifest | ConvertTo-Json -Depth 5
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText((Join-Path $tmp 'manifest.json'), $manifestJson, $utf8NoBom)

@@ -33,6 +33,16 @@ internal static class UpdateChecker
 	internal static bool AutoCheckEnabled => AppConfig.Get("check_updates", 1) != 0;
 
 	internal static UpdateInfo? Cached => cached;
+	internal static event Action<bool>? UpdateAvailabilityChanged;
+	internal static bool HasAvailableUpdate => cached?.UpdateAvailable == true;
+
+	internal static void ResetCache()
+	{
+		cached = null;
+		AppConfig.Set("update_last_check", 0);
+		AppConfig.Flush();
+		UpdateAvailabilityChanged?.Invoke(false);
+	}
 
 	internal static bool ShouldAutoCheck(DateTime nowUtc, DateTime lastCheckUtc)
 	{
@@ -50,21 +60,105 @@ internal static class UpdateChecker
 		return $"{value}/api/update_check.php?version={Uri.EscapeDataString(version)}&channel={Uri.EscapeDataString(channel)}";
 	}
 
-	internal const string GitHubOwner = "xmsjx";
-	internal const string GitHubRepo = "L-Mechrevo-Next";
-	internal const string GitHubReleasesApi = "https://api.github.com/repos/" + GitHubOwner + "/" + GitHubRepo + "/releases?per_page=30";
+	internal const string GitHubOwner = "LiangyuLu-lly";
+	internal const string GitHubRepo = "L-Mechrevo";
+	internal const string ForkOwner = "xmsjx";
+	internal const string ForkRepo = "L-Mechrevo-Next";
+	internal static readonly string GitHubReleasesApi = "https://api.github.com/repos/" + GitHubOwner + "/" + GitHubRepo + "/releases?per_page=30";
+	internal static readonly string ForkReleasesApi = "https://api.github.com/repos/" + ForkOwner + "/" + ForkRepo + "/releases?per_page=30";
 
 	/// <summary>从 GitHub Releases 读取最新应用包（排除 GCU 服务包等非应用发布）。</summary>
-	internal static async Task<UpdateInfo?> CheckGitHubAsync(bool force = false, string? versionOverride = null)
+	internal static async Task<UpdateInfo?> CheckSourcesAsync(bool force = false, string? versionOverride = null)
+	{
+		EnsureSourceConfig();
+		// 配置文件里指定了自定义服务器就只用它（界面不显示，改配置文件即可）。
+		string? configuredBase = AppConfig.GetString("update_base_url");
+		bool hasCustomServer = !string.IsNullOrWhiteSpace(configuredBase)
+			&& !string.Equals(NormalizeBaseUrl(configuredBase), DefaultBaseUrl, StringComparison.OrdinalIgnoreCase);
+		if (hasCustomServer)
+		{
+			UpdateInfo? customInfo = await CheckAsync(force, versionOverride).ConfigureAwait(false);
+			if (customInfo == null) Logger.WriteLine("自定义更新服务器检查失败，未切换到其他更新源");
+			if (customInfo != null) UpdateAvailabilityChanged?.Invoke(customInfo.UpdateAvailable);
+			return customInfo;
+		}
+		bool checkDue = force || ShouldAutoCheckNow(DateTime.UtcNow);
+		UpdateInfo? primary = await CheckGitHubAsync(force, versionOverride).ConfigureAwait(false);
+		if (primary?.UpdateAvailable == true)
+		{
+			UpdateAvailabilityChanged?.Invoke(true);
+			return primary;
+		}
+		if (!checkDue && primary != null)
+		{
+			UpdateAvailabilityChanged?.Invoke(false);
+			return primary;
+		}
+		UpdateInfo? secondary = await CheckForkAsync(force: true, versionOverride).ConfigureAwait(false);
+		UpdateInfo? result = secondary?.UpdateAvailable == true ? secondary : primary ?? secondary;
+		if (result != null) UpdateAvailabilityChanged?.Invoke(result.UpdateAvailable);
+		Logger.WriteLine("更新检查：主源=" + (primary?.LatestVersion ?? "(无)") + " 副源=" + (secondary?.LatestVersion ?? "(无)") + " ⇒ 采用=" + (result?.LatestVersion ?? "(无)"));
+		return result;
+	}
+
+	internal static Task<UpdateInfo?> CheckGitHubAsync(bool force = false, string? versionOverride = null)
+		=> CheckGitHubReleasesAsync(PrimaryReleasesApi, "主源", force, versionOverride, useCache: true);
+
+	/// <summary>副源：本版发布仓库。</summary>
+	private static Task<UpdateInfo?> CheckForkAsync(bool force, string? versionOverride)
+		=> CheckGitHubReleasesAsync(SecondaryReleasesApi, "副源", force, versionOverride, useCache: false);
+
+	/// <summary>首次运行把主副源地址写进配置文件，之后改配置文件即可（界面不显示）。</summary>
+	private static void EnsureSourceConfig()
+	{
+		bool changed = false;
+		if (string.IsNullOrWhiteSpace(AppConfig.GetString("update_source_primary")))
+		{
+			AppConfig.Set("update_source_primary", "https://github.com/" + GitHubOwner + "/" + GitHubRepo + "/releases");
+			changed = true;
+		}
+		if (string.IsNullOrWhiteSpace(AppConfig.GetString("update_source_secondary")))
+		{
+			AppConfig.Set("update_source_secondary", "https://github.com/" + ForkOwner + "/" + ForkRepo + "/releases");
+			changed = true;
+		}
+		if (changed) AppConfig.Flush();
+	}
+
+	/// <summary>主源地址：配置文件可改，默认原项目 Releases。</summary>
+	internal static string PrimaryReleasesApi
+		=> ResolveReleasesApi(AppConfig.GetString("update_source_primary"), GitHubReleasesApi);
+
+	/// <summary>副源地址：配置文件可改，默认本版仓库 Releases。</summary>
+	internal static string SecondaryReleasesApi
+		=> ResolveReleasesApi(AppConfig.GetString("update_source_secondary"), ForkReleasesApi);
+
+	/// <summary>把配置文件里的仓库地址（或 API 地址）统一成 releases API。</summary>
+	private static string ResolveReleasesApi(string? configured, string fallback)
+	{
+		if (string.IsNullOrWhiteSpace(configured)) return fallback;
+		string value = configured.Trim().TrimEnd('/');
+		if (value.Contains("api.github.com", StringComparison.OrdinalIgnoreCase))
+		{
+			return value.Contains('?', StringComparison.Ordinal) ? value : value + "?per_page=30";
+		}
+		int idx = value.IndexOf("github.com/", StringComparison.OrdinalIgnoreCase);
+		if (idx < 0) return fallback;
+		string tail = value[(idx + "github.com/".Length)..].TrimEnd('/');
+		if (tail.EndsWith("/releases", StringComparison.OrdinalIgnoreCase)) tail = tail[..^"/releases".Length];
+		return tail.Length == 0 ? fallback : "https://api.github.com/repos/" + tail + "/releases?per_page=30";
+	}
+
+	private static async Task<UpdateInfo?> CheckGitHubReleasesAsync(string apiUrl, string source, bool force, string? versionOverride, bool useCache)
 	{
 		await Gate.WaitAsync().ConfigureAwait(continueOnCapturedContext: false);
 		try
 		{
-			if (!force && cached != null)
+			if (useCache && !force && cached != null)
 			{
 				return cached;
 			}
-			if (!force && !ShouldAutoCheckNow(DateTime.UtcNow))
+			if (useCache && !force && !ShouldAutoCheckNow(DateTime.UtcNow))
 			{
 				return cached;
 			}
@@ -72,7 +166,7 @@ internal static class UpdateChecker
 			string json;
 			try
 			{
-				using HttpRequestMessage request = new(HttpMethod.Get, GitHubReleasesApi);
+				using HttpRequestMessage request = new(HttpMethod.Get, apiUrl);
 				request.Headers.UserAgent.ParseAdd("L-Mechrevo/" + Program.ReleaseLabel);
 				request.Headers.Accept.ParseAdd("application/vnd.github+json");
 				using HttpResponseMessage response = await UpdateHttp.Check.SendAsync(request).ConfigureAwait(continueOnCapturedContext: false);
@@ -81,18 +175,27 @@ internal static class UpdateChecker
 			}
 			catch (Exception ex)
 			{
-				Logger.WriteLine("GitHub 更新检测失败（静默跳过）：" + ex.GetType().Name + " " + ex.Message);
+				Logger.WriteLine(source + "更新检测失败（静默跳过）：" + ex.GetType().Name + " " + ex.Message);
 				return null;
 			}
-			UpdateInfo? info = ParseGitHubReleases(json, version);
+			UpdateInfo? info;
+			try { info = ParseGitHubReleases(json, version); }
+			catch (Exception ex)
+			{
+				Logger.WriteLine(source + "更新检测响应无法解析（静默跳过）：" + ex.GetType().Name);
+				return null;
+			}
 			if (info == null)
 			{
-				Logger.WriteLine("GitHub 更新检测失败：没有可用的应用 Release");
+				Logger.WriteLine(source + "更新检测失败：没有可用的应用 Release");
 				return null;
 			}
-			cached = info;
-			AppConfig.Set("update_last_check", (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-			Logger.WriteLine($"GitHub 更新检测：本机={info.CurrentVersion} 最新={info.LatestVersion ?? "(无)"} 有更新={info.UpdateAvailable} 资产={info.FileName ?? "(无)"}");
+			if (useCache)
+			{
+				cached = info;
+				AppConfig.Set("update_last_check", (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+			}
+			Logger.WriteLine(source + $"更新检测：本机={info.CurrentVersion} 最新={info.LatestVersion ?? "(无)"} 有更新={info.UpdateAvailable} 资产={info.FileName ?? "(无)"}");
 			return info;
 		}
 		finally
@@ -234,34 +337,14 @@ internal static class UpdateChecker
 		}
 		long? size = chosenAsset?.Value<long?>("size");
 		string? chosenName = Clean(chosenAsset?.Value<string>("name"));
-		// NoGCU setup 发布时，GCU 厂商组件单独挂在 GitHub 的 gcu-service-unmodified
-		// Release（GCU.7z）；只在本次资产是 setup.exe 时把它带下去，由安装器解压安装。
-		string? externalGcuName = null;
-		string? externalGcuUrl = null;
-		long? externalGcuSize = null;
-		string? externalGcuSha256 = null;
-		if (chosenName != null && chosenName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-		{
-			JObject? gcuAsset = FindExternalGcuAsset(releases);
-			if (gcuAsset != null)
-			{
-				externalGcuName = Clean(gcuAsset.Value<string>("name"));
-				externalGcuUrl = Clean(gcuAsset.Value<string>("browser_download_url"));
-				externalGcuSize = gcuAsset.Value<long?>("size");
-				string? gcuDigest = Clean(gcuAsset.Value<string>("digest"));
-				if (gcuDigest != null && gcuDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-				{
-					externalGcuSha256 = gcuDigest.Substring(7);
-				}
-			}
-		}
+		// 安装包只带安装器本身：外置 GCU 组件不再随更新走，避免多拉几十兆并拖垮更新流程。
 		string? page = Clean(newest.Value<string>("html_url"));
 		string? notes = Clean(newest.Value<string>("body"));
 		string? date = Clean(newest.Value<string>("published_at"));
 		bool available = IsNewerGitHub(latest, currentVersion);
 		return new UpdateInfo(currentVersion, latest, "github", false, available, date, notes,
 			chosenName, size, sha256, downloadUrl, page, null,
-			externalGcuName, externalGcuUrl, externalGcuSize, externalGcuSha256,
+			null, null, null, null,
 			setupName, setupUrl, setupSize, setupSha);
 	}
 

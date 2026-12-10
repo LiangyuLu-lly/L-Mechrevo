@@ -12,6 +12,9 @@ using L_Mechrevo.WpfP0.Resources;namespace L_Mechrevo.WpfP0;
 public partial class LightEditorWindow : Window
 {
     private readonly string _topic;
+    private OriginalStyleWindow? _powerOwner;
+    private bool _powerEditPending;
+    private bool _closed;
     private readonly (string Effect, string Name)[] _effects;
     private LightChannelSettings _settings;
     private int _light;
@@ -32,6 +35,7 @@ public partial class LightEditorWindow : Window
     private readonly bool _keyboard;
     private bool _gradeColors;
     private bool _wujieWhite;
+    private bool _wmiWhite;
     private bool _logoGrade;
     /// <summary>⭐ 2026-10-26（task-17 · 宽屏白色背光入口）：白色背光键盘只有 电源 + 2 档亮度，没有灯效/颜色/速度 ✅。</summary>
     private readonly bool _whiteBacklightOnly;
@@ -56,7 +60,17 @@ public partial class LightEditorWindow : Window
         Func<string, string, int, int, int, bool, Task<bool>>? applyIntent = null)
     {
         InitializeComponent();
+        // 迎宾灯效只有 ITE HID 键盘支持，其它通道不开放入口。
+        // 键盘迎宾只给 HID 键盘；灯带/Logo/铰链不受影响。
+        bool welcomeSupported = !string.Equals(topic, "Keyboard/Ctrl", StringComparison.Ordinal)
+            || L_Mechrevo.WpfP0.Services.WpfBackend.IsHidKeyboardNow();
         WelcomeAutoCheck.IsChecked = MechrevoLite.AppConfig.Is("welcome_auto");
+        WelcomeAutoCheck.IsEnabled = welcomeSupported;
+        WelcomeButton.IsEnabled = welcomeSupported;
+        if (!welcomeSupported)
+        {
+            WelcomeButton.ToolTip = "仅 ITE HID 键盘支持";
+        }
         ManualResetButton.Content = WpfStrings.L("恢复默认六色", "Restore default six colors");
         _topic = topic;
         _effects = effects;
@@ -110,6 +124,7 @@ public partial class LightEditorWindow : Window
             // 无界目前只有白色背光键盘；GCU 的 Keyboard/Status 有时晚到/不报，
             // 不能因为 KeyboardStatusSeen=false 就把它当普通 RGB 键盘（滑块会落到 0..4）。
             _wujieWhite = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsWujieSmuApu == true && _keyboard;
+            _wmiWhite = L_Mechrevo.WpfP0.Services.WpfBackend.KeyboardWmiWhite && _keyboard;
             Logger.WriteLine("[light-editor] wujieWhite=" + _wujieWhite
                 + " statusSeen=" + (hw?.KeyboardStatusSeen == true)
                 + " solution=" + (hw?.KeyboardSolution ?? "")
@@ -121,6 +136,13 @@ public partial class LightEditorWindow : Window
                 _lightMax = 2;
                 LightSlider.Minimum = 1;
                 LightSlider.Maximum = 2;
+            }
+            else if (_wmiWhite)
+            {
+                // 白光键盘（厂商信箱）：档数由声明给，ramp 从 1 起，关灯由电源开关表达。
+                _lightMax = Math.Max(1, L_Mechrevo.WpfP0.Services.WpfBackend.KeyboardBrightnessMax());
+                LightSlider.Minimum = 1;
+                LightSlider.Maximum = _lightMax;
             }
             else
             {
@@ -153,7 +175,7 @@ public partial class LightEditorWindow : Window
         {
             _light = nucBrightness;
         }
-        if (_keyboard && !_hidContinuousLight && !_wujieWhite && !_whiteBacklightOnly && !_ecExperimentKeyboard && hw != null)
+        if (_keyboard && !_hidContinuousLight && !_wujieWhite && !_wmiWhite && !_whiteBacklightOnly && !_ecExperimentKeyboard && hw != null)
         {
             // 编辑器以硬件当前亮度为准；否则 Fn 调过亮度后，编辑窗口仍显示旧的保存值。
             int actual = hw.KeyboardBrightness;
@@ -169,6 +191,11 @@ public partial class LightEditorWindow : Window
             {
                 _light = ecLevel;
             }
+        }
+        if (_keyboard && _wmiWhite)
+        {
+            // 该通道不回报亮度（读功能号恒 0），档位以本地记忆为准。
+            _light = Math.Clamp(MechrevoLite.AppConfig.Get("wmi_kbd_level", _lightMax), 1, _lightMax);
         }
         _speed = Math.Clamp(_settings.Speed, _keyboard ? 1 : 0, _keyboard ? 5 : 4);
         _monochromeIndex = Math.Clamp(_settings.MonochromeIndex, 1, 29);
@@ -186,6 +213,12 @@ public partial class LightEditorWindow : Window
             _mixColors = (int[])mix.Clone();
         }
         PowerCheck.IsChecked = _settings.PowerOn;
+        if (L_Mechrevo.WpfP0.Services.LightPreviewMode.Enabled)
+        {
+            // 预览版：开关固定显示为开，所有下发在 WideApplyLightAsync 短路。
+            _suppressAutoApply = true;
+            PowerCheck.IsChecked = true;
+        }
         if (_ecExperimentKeyboard && L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdTryReadPower(out bool ecPowerOn))
         {
             // EC 模式没有 GCU 状态包，电源/白光亮度以 EC 回读为准。
@@ -213,6 +246,11 @@ public partial class LightEditorWindow : Window
             catch
             {
             }
+        }
+        if (L_Mechrevo.WpfP0.Services.LightPreviewMode.Enabled)
+        {
+            // 放在 EC 回读之后：预览版必须稳定显示为开，不能被上面的回读覆盖成关。
+            PowerCheck.IsChecked = true;
         }
         // 后端说这台机型没有可用的亮度档（只能开/关）时不显示亮度行，避免给一个不起作用的滑块。
         if (_keyboard && L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdBrightnessHidden)
@@ -249,6 +287,16 @@ public partial class LightEditorWindow : Window
             SpeedRow.Visibility = Visibility.Collapsed;
             KeyboardExtraRow.Visibility = Visibility.Collapsed;
         }
+        if (_wmiWhite)
+        {
+            // 白光键盘（厂商信箱亮度档）：只留电源 + 亮度档，其余控件一律不显示。
+            HintText.Text = WpfStrings.LightWhiteKeyboardHint;
+            EffectRow.Visibility = Visibility.Collapsed;
+            ColorRow.Visibility = Visibility.Collapsed;
+            MixRow.Visibility = Visibility.Collapsed;
+            SpeedRow.Visibility = Visibility.Collapsed;
+            KeyboardExtraRow.Visibility = Visibility.Collapsed;
+        }
         if (_hideSpeedForNucLightbar)
         {
             // NUC/UMI 原厂只有单色/彩色，没有速度通道。
@@ -259,34 +307,34 @@ public partial class LightEditorWindow : Window
         {
             // 只在“关 → 开”的这一刻兜底：亮度为 0 时给 1 档。
             // 不能放在 ApplyCore 里反复执行，否则用户主动拉到 0 会被一直改回 1。
-            if (_keyboard && _light <= 0 && LightSlider.Minimum <= 0)
+            if (!_suppressAutoApply && _keyboard && _light <= 0 && LightSlider.Minimum <= 0)
             {
                 // HID 连续亮度下 1% 太暗 ⇒ 给 25%（与旧版「1 档」观感一致）。
                 _light = _hidContinuousLight ? 25 : 1;
                 LightSlider.Value = _light;
                 LightText.Text = FormatLightText();
             }
-            UpdateEditorPowerUi();
-            ScheduleAutoApply();
+            OnEditorPowerChanged();
         };
-        PowerCheck.Unchecked += (_, _) =>
-        {
-            UpdateEditorPowerUi();
-            ScheduleAutoApply();
-        };
+        PowerCheck.Unchecked += (_, _) => OnEditorPowerChanged();
+        PowerCheck.Click += (_, _) => ApplyPowerChange();
         UpdateEditorPowerUi();
         _applyTimer.Tick += async (_, _) =>
         {
             _applyTimer.Stop();
             await ApplyCoreAsync(fromAuto: true);
         };
-        Closed += (_, _) => _applyTimer.Stop();
         _speedApplyTimer.Tick += async (_, _) =>
         {
             _speedApplyTimer.Stop();
             await ApplyCoreAsync(fromAuto: true);
         };
-        Closed += (_, _) => _speedApplyTimer.Stop();
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _applyTimer.Stop();
+            _speedApplyTimer.Stop();
+        };
         // 拖动中只改数字，松手才下发：轮播每次重启都从第一个颜色开始，拖动时不能反复重启。
         SpeedSlider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragStartedEvent,
             new System.Windows.Controls.Primitives.DragStartedEventHandler((_, _) =>
@@ -317,14 +365,69 @@ public partial class LightEditorWindow : Window
 
     internal bool PowerOn => PowerCheck.IsChecked == true;
 
+    internal void BindPowerIndicator(System.Windows.Controls.Primitives.ToggleButton target)
+    {
+        target.SetBinding(System.Windows.Controls.Primitives.ToggleButton.IsCheckedProperty,
+            new System.Windows.Data.Binding(nameof(PowerCheck.IsChecked))
+            {
+                Source = PowerCheck,
+                Mode = System.Windows.Data.BindingMode.OneWay
+            });
+    }
+
     internal void SetPower(bool on)
     {
-        PowerCheck.IsChecked = on;
+        if (PowerOn != on)
+        {
+            PowerCheck.IsChecked = on;
+            ApplyPowerChange();
+        }
+    }
+
+    private void ApplyPowerChange()
+    {
+        _applyTimer.Stop();
+        _speedApplyTimer.Stop();
+        _ = ApplyCoreAsync(fromAuto: true);
+    }
+
+    internal void ObservePowerFrom(OriginalStyleWindow? owner)
+    {
+        _powerOwner = owner;
+        owner?.ObserveLightPower(_topic, this, ShowPowerFromOwner);
+    }
+
+    private void ShowPowerFromOwner(bool on)
+    {
+        if (_applying || _powerEditPending || PowerOn == on)
+        {
+            return;
+        }
+        bool suppressed = _suppressAutoApply;
+        _suppressAutoApply = true;
+        try
+        {
+            PowerCheck.IsChecked = on;
+        }
+        finally
+        {
+            _suppressAutoApply = suppressed;
+        }
+    }
+
+    private void OnEditorPowerChanged()
+    {
+        UpdateEditorPowerUi();
+        if (!_suppressAutoApply)
+        {
+            _powerEditPending = true;
+            ScheduleAutoApply();
+        }
     }
 
     private void ScheduleAutoApply()
     {
-        if (_suppressAutoApply || (!IsLoaded && !_inline))
+        if (_closed || _suppressAutoApply || (!IsLoaded && !_inline))
         {
             return;
         }
@@ -335,7 +438,7 @@ public partial class LightEditorWindow : Window
     /// <summary>速度滑块专用防抖：拖动中不下发，松手后 550ms 再下发一次。</summary>
     private void ScheduleSpeedApply()
     {
-        if (_suppressAutoApply || (!IsLoaded && !_inline))
+        if (_closed || _suppressAutoApply || (!IsLoaded && !_inline))
         {
             return;
         }
@@ -348,7 +451,7 @@ public partial class LightEditorWindow : Window
         bool on = PowerCheck.IsChecked == true;
         // 白键盘只有开关 + 2 档亮度：即使电源开关暂时是关，也允许拖亮度，
         // 拖动时自动开灯（与 23.5.1 的可用性一致）。
-        bool brightnessEnabled = on || (_keyboard && (_wujieWhite || _whiteBacklightOnly));
+        bool brightnessEnabled = on || (_keyboard && (_wujieWhite || _wmiWhite || _whiteBacklightOnly));
         LightSlider.IsEnabled = brightnessEnabled;
         SpeedSlider.IsEnabled = on;
         EffectRow.IsEnabled = on;
@@ -401,6 +504,10 @@ public partial class LightEditorWindow : Window
         if (_wujieWhite || _whiteBacklightOnly)
         {
             return _light >= 2 ? WpfStrings.LightLevelBright : WpfStrings.LightLevelDim;
+        }
+        if (_wmiWhite)
+        {
+            return _light + "/" + _lightMax;
         }
         return _hidContinuousLight ? _light + "%" : _light + "/" + _lightMax;
     }
@@ -714,7 +821,7 @@ public partial class LightEditorWindow : Window
         if (_keyboard)
         {
             _light = Math.Clamp((int)Math.Round(e.NewValue), (int)LightSlider.Minimum, _lightMax);
-            if ((_wujieWhite || _whiteBacklightOnly) && PowerCheck.IsChecked != true)
+            if ((_wujieWhite || _wmiWhite || _whiteBacklightOnly) && PowerCheck.IsChecked != true)
             {
                 // 拉亮度视为开灯，避免只更新数值但下发时仍按 power=false 处理。
                 PowerCheck.IsChecked = true;
@@ -798,6 +905,11 @@ public partial class LightEditorWindow : Window
 
     private async void Welcome_Click(object sender, RoutedEventArgs e)
     {
+        if (!L_Mechrevo.WpfP0.Services.WpfBackend.IsHidKeyboardNow())
+        {
+            StatusText.Text = "迎宾灯效仅支持 ITE HID 键盘";
+            return;
+        }
         if (Owner is OriginalStyleWindow owner)
         {
             await owner.TriggerWelcomeEffectAsync("迷你窗");
@@ -806,7 +918,7 @@ public partial class LightEditorWindow : Window
         }
         if (!await L_Mechrevo.WpfP0.Services.WpfBackend.TriggerWelcomeAsync("迷你窗"))
         {
-            StatusText.Text = "迎宾灯效仅支持 GCU 键盘";
+            StatusText.Text = "迎宾灯效仅支持 ITE HID 键盘";
             return;
         }
         StatusText.Text = "迎宾灯效已触发";
@@ -833,6 +945,10 @@ public partial class LightEditorWindow : Window
 
     private async Task<bool> ApplyCoreAsync(bool fromAuto)
     {
+        if (_closed)
+        {
+            return false;
+        }
         if (_applying)
         {
             if (fromAuto)
@@ -853,16 +969,20 @@ public partial class LightEditorWindow : Window
             await Task.Yield();
             string effect = SelectedEffect;
             bool power = PowerCheck.IsChecked == true;
-            bool powerWasOn = _settings.PowerOn;
+            bool powerWasOn = _powerOwner?.DisplayedLightPower(_topic) ?? _settings.PowerOn;
+            bool powerEdited = _powerEditPending;
+            _powerEditPending = false;
             bool manualKeyboard = string.Equals(_topic, "Keyboard/Ctrl", StringComparison.Ordinal)
                 && string.Equals(effect, "Manual", StringComparison.Ordinal);
             int applySpeed = _keyboard ? (manualKeyboard ? _manualInterval : 0) : _speed;
             LightChannelSettings next = _settings with
             {
                 Effect = effect,
-                Light = (_wujieWhite || _whiteBacklightOnly)
-                    ? (_light >= 2 ? 4 : 2)
-                    : (_hidContinuousLight ? L_Mechrevo.WpfP0.Services.WpfBackend.MapPercentToLevel(_light) : _light),
+                Light = _wmiWhite
+                    ? _light
+                    : ((_wujieWhite || _whiteBacklightOnly)
+                        ? (_light >= 2 ? 4 : 2)
+                        : (_hidContinuousLight ? L_Mechrevo.WpfP0.Services.WpfBackend.MapPercentToLevel(_light) : _light)),
                 // ⭐ HID 连续机型额外记精确百分比；其它通道原样保留（-1 = 从没记过）。
                 BrightnessPct = _hidContinuousLight ? _light : _settings.BrightnessPct,
                 // 单区（EC）轮播的档位就是 _speed(1~5)；只有 HID 单键 Manual 才是“每键时间 2~10”。
@@ -877,13 +997,26 @@ public partial class LightEditorWindow : Window
                 BreathingIndex = _breathingIndex,
                 PowerOn = power
             };
-            bool powerChanged = _settings.PowerOn != power;
-            L_Mechrevo.WpfP0.Services.WpfBackend.SaveLightChannelSettings(_topic, next);
-            if (powerChanged)
+            bool powerChanged = powerWasOn != power;
+            LightChannelSettings saved = WpfBackend.LoadLightChannelSettings(_topic, effect);
+            // 部分设备从存档取灯效参数，先保存参数，电源意图由成功结果提交。
+            _settings = next with { PowerOn = saved.PowerOn, PowerExplicit = saved.PowerExplicit };
+            WpfBackend.SaveLightChannelSettings(_topic, _settings);
+
+            bool Complete(bool applied)
             {
-                L_Mechrevo.WpfP0.Services.WpfBackend.SaveLightChannelPower(_topic, power, "用户编辑灯光电源");
+                if (applied)
+                {
+                    if (powerEdited || powerChanged)
+                    {
+                        WpfBackend.SaveLightChannelPower(_topic, power, "灯光编辑器");
+                        _settings = _settings with { PowerOn = power, PowerExplicit = true };
+                        _powerOwner?.ShowAppliedLightPower(_topic, power);
+                    }
+                }
+                return applied;
             }
-            _settings = next;
+
             bool ok = true;
             if (!_keyboard && _applyIntent != null)
             {
@@ -892,7 +1025,7 @@ public partial class LightEditorWindow : Window
                 {
                     StatusText.Text = applied ? WpfStrings.LightSavedApplied : WpfStrings.LightSavedUnconfirmed;
                 }
-                return applied;
+                return Complete(applied);
             }
             if (L_Mechrevo.WpfP0.Services.WpfBackend.Service == null && !_ecExperimentKeyboard)
             {
@@ -907,7 +1040,7 @@ public partial class LightEditorWindow : Window
                 if (_ecExperimentKeyboard && L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdIsWhite)
                 {
                     // EC 模式白光：只有电源 + 2 档亮度。
-                    return L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdApplyWhite(power, _light >= 2 ? 2 : 1);
+                    return Complete(WpfBackend.EcKbdApplyWhite(power, _light >= 2 ? 2 : 1));
                 }
                 if (_ecExperimentKeyboard && (L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdIsHid || !L_Mechrevo.WpfP0.Services.WpfBackend.EcKbdControllable))
                 {
@@ -938,16 +1071,16 @@ public partial class LightEditorWindow : Window
                         }
                         : _colorArgb;
                     L_Mechrevo.WpfP0.Services.WpfBackend.NucKbdApply(effect, power, _light, nucSpeed, nucColor, cycleColors);
-                    return true;
+                    return Complete(true);
                 }
-                if (_applyIntent != null && !_wujieWhite && !_whiteBacklightOnly)
+                if (_applyIntent != null && !_wujieWhite && !_wmiWhite && !_whiteBacklightOnly)
                 {
                     bool applied = await _applyIntent("Keyboard/Ctrl", effect, _light, applySpeed, _colorArgb, power);
                     if (!fromAuto || !applied)
                     {
                         StatusText.Text = applied ? WpfStrings.LightSavedApplied : WpfStrings.LightSavedUnconfirmed;
                     }
-                    return applied;
+                    return Complete(applied);
                 }
                 if (power)
                 {
@@ -956,17 +1089,22 @@ public partial class LightEditorWindow : Window
                     {
                         await Task.Delay(300);
                     }
-                    if (_wujieWhite)
+                    if (_wujieWhite || _wmiWhite)
                     {
-                        ok = await L_Mechrevo.WpfP0.Services.WpfBackend.Service.SetKeyboardBrightnessPreservingEffect(_light >= 2 ? 4 : 2);
-                        return ok;
+                        // 白光键盘：只写亮度档；信箱通道不回报亮度，档位记本地。
+                        ok = await L_Mechrevo.WpfP0.Services.WpfBackend.Service.SetKeyboardBrightnessPreservingEffect(_wmiWhite ? _light : (_light >= 2 ? 4 : 2));
+                        if (ok && _wmiWhite)
+                        {
+                            MechrevoLite.AppConfig.Set("wmi_kbd_level", _light);
+                        }
+                        return Complete(ok);
                     }
                     if (_whiteBacklightOnly)
                     {
                         // task-17：白色背光只有 2 档亮度，硬件协议用 2/4 两档；
                         // 不下发效果/颜色。
                         ok = await L_Mechrevo.WpfP0.Services.WpfBackend.Service.SetKeyboardBrightnessPreservingEffect(_light >= 2 ? 4 : 2);
-                        return ok;
+                        return Complete(ok);
                     }
                     bool baolongda = L_Mechrevo.WpfP0.Services.WpfBackend.MachineIsBaolongda;
                     System.Drawing.Color? color = baolongda
@@ -1036,7 +1174,7 @@ public partial class LightEditorWindow : Window
             {
                 StatusText.Text = ok ? WpfStrings.LightSavedApplied : WpfStrings.LightSavedUnconfirmed;
             }
-            return ok;
+            return Complete(ok);
         }
         catch (Exception ex)
         {
@@ -1049,10 +1187,17 @@ public partial class LightEditorWindow : Window
         finally
         {
             _applying = false;
+            if (_powerOwner?.DisplayedLightPower(_topic) is bool displayed)
+            {
+                ShowPowerFromOwner(displayed);
+            }
             if (_pendingAutoApply)
             {
                 _pendingAutoApply = false;
-                _applyTimer.Start();
+                if (!_closed)
+                {
+                    _applyTimer.Start();
+                }
             }
         }
     }

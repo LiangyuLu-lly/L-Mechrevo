@@ -1,5 +1,5 @@
-# L-Mechrevo
-LM重构版现已合并到主分支
+# L-Mechrevo-Next
+在L-Mechrevo基础上进行了大幅重构 UI重做 适配更多机型
 **中文** | [English](README.en.md)
 
 L-Mechrevo 是一个适配机械革命等多机型的开源控制台。集成多种控制接口和方式，把性能模式、自定义功耗、键盘灯效、屏幕与电池等常用控制收进一个轻量窗口；机型不支持的入口会自动隐藏。
@@ -13,7 +13,7 @@ L-Mechrevo 是一个适配机械革命等多机型的开源控制台。集成多
 - 两种形态都支持折叠分组、快捷键、悬浮窗和托盘操作。
 
 <p>
-<img src="docs/images/1-dashboard-mini-20261028.png" width="330" alt="迷你窗">
+<img src="docs/images/1-dashboard-mini.png" width="330" alt="迷你窗">
 <img src="docs/images/1-dashboard-wide.png" width="760" alt="宽屏主页">
 </p>
 
@@ -162,9 +162,7 @@ dotnet build tools\dev\wpf-p0\WpfP0.csproj -c Release
 - **键盘与热键**：Win键锁、Fn键锁、Copilot键锁、OSD提示。
 - **电源与系统**：USB充电、来电自启、高性能电源、风扇增强、深度睡眠、游戏白名单、CPU高级性能、任务栏自动隐藏、透明效果、深色主题、息屏（不睡眠）、开机自启动。
 
-| 更多开关：输入设备与键盘热键 | 更多开关：电源与系统 |
-|---|---|
-| <img src="docs/images/8-more-switches-1.png" width="390" alt="更多开关：输入设备与键盘热键"> | <img src="docs/images/8-more-switches-2.png" width="390" alt="更多开关：电源与系统"> |
+<img src="docs/images/8-more-switches-1.png" width="520" alt="更多开关">
 
 
 
@@ -281,6 +279,7 @@ GCU 硬件服务尚未连接时，涉及硬件的命令会提示「GCU 硬件服
 - **[IYATT-yx/NullSignal](https://github.com/IYATT-yx/NullSignal)**：虚拟显示息屏方案参考。
 - **[JiaolongControl](https://github.com/GaoXanSheng/JiaolongControl)**：宝龙达接口事实参考（MIT）。
 
+完整版本、许可证文本和“哪些是派生代码、哪些只是协议参考”的说明，以发布包中的 `THIRD_PARTY_NOTICES.txt` 和 `LICENSES\` 为准。
 
 ## 许可与对应源码
 

@@ -11,6 +11,97 @@ namespace L_Mechrevo.WpfP0;
 
 public partial class App : Application
 {
+    static App()
+    {
+        System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += ResolveLanguageSatellite;
+    }
+
+    private static System.Reflection.Assembly? ResolveLanguageSatellite(
+        System.Runtime.Loader.AssemblyLoadContext context, System.Reflection.AssemblyName name)
+    {
+        if (string.IsNullOrWhiteSpace(name.Name)
+            || !name.Name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(name.CultureName))
+        {
+            return null;
+        }
+        try
+        {
+            string culture = CultureInfo.GetCultureInfo(name.CultureName).Name;
+            string path = Path.Combine(AppContext.BaseDirectory, "Language", culture, name.Name + ".dll");
+            return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>每个下拉框装载时挂一次展开事件（只挂一次，重复装载不会叠加）。</summary>
+    private static void ComboLoaded(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not System.Windows.Controls.ComboBox combo)
+        {
+            return;
+        }
+        combo.DropDownOpened -= ComboDropDownOpened;
+        combo.DropDownOpened += ComboDropDownOpened;
+    }
+
+    /// <summary>列表展开：给 Popup 内容挂滚轮处理，鼠标停在列表上就能滚动。</summary>
+    private static void ComboDropDownOpened(object? sender, EventArgs e)
+    {
+        if (sender is not System.Windows.Controls.ComboBox combo)
+        {
+            return;
+        }
+        if (combo.Template?.FindName("PART_Popup", combo) is not System.Windows.Controls.Primitives.Popup { Child: { } child })
+        {
+            return;
+        }
+        child.PreviewMouseWheel -= PopupPreviewMouseWheel;
+        child.PreviewMouseWheel += PopupPreviewMouseWheel;
+    }
+
+    /// <summary>列表滚轮：一格 120px（与页面滚动同一档）；到底或没有可滚高度时交回默认处理，不吞事件。</summary>
+    private static void PopupPreviewMouseWheel(object sender, System.Windows.Input.MouseWheelEventArgs e)
+    {
+        if (sender is not DependencyObject root)
+        {
+            return;
+        }
+        System.Windows.Controls.ScrollViewer? scroll = FindInTree<System.Windows.Controls.ScrollViewer>(root);
+        if (scroll == null || scroll.ScrollableHeight <= 0)
+        {
+            return;
+        }
+        double target = scroll.VerticalOffset - e.Delta;
+        if (target < 0 || target > scroll.ScrollableHeight)
+        {
+            return;
+        }
+        scroll.ScrollToVerticalOffset(target);
+        e.Handled = true;
+    }
+
+    private static T? FindInTree<T>(DependencyObject root) where T : DependencyObject
+    {
+        if (root is T hit)
+        {
+            return hit;
+        }
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            T? found = FindInTree<T>(VisualTreeHelper.GetChild(root, i));
+            if (found != null)
+            {
+                return found;
+            }
+        }
+        return null;
+    }
+
     private static readonly string InstanceMutexName =
         Environment.GetEnvironmentVariable("L_MECHREVO_WPF_INSTANCE") is { Length: > 0 } customInstance
             ? @"Local\" + customInstance
@@ -21,18 +112,50 @@ public partial class App : Application
     private EventWaitHandle? _showMainEvent;
     private RegisteredWaitHandle? _showMainWait;
 
-    protected override void OnStartup(StartupEventArgs e)
+    private bool _intelVoltagePreview;
+
+    protected override async void OnStartup(StartupEventArgs e)
     {
+        if (e.Args.Length == 1 && string.Equals(e.Args[0], "--preview-intel-voltage", StringComparison.OrdinalIgnoreCase))
+        {
+            _intelVoltagePreview = true;
+            Thread.CurrentThread.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
+            base.OnStartup(e);
+            ShutdownMode = ShutdownMode.OnMainWindowClose;
+            var preview = new CpuTuningWindow(intelPreview: true)
+            {
+                WindowStartupLocation = WindowStartupLocation.CenterScreen
+            };
+            MainWindow = preview;
+            preview.Show();
+            return;
+        }
         InstallCrashHandlers();
+        // 更新进程等主程序退出后再替换文件。此分支不启动界面或后端。
+        if (L_Mechrevo.WpfP0.Services.DllUpdateHelper.IsInvocation(e.Args))
+        {
+            string[] args = e.Args;
+            int exitCode = await System.Threading.Tasks.Task.Run(() => L_Mechrevo.WpfP0.Services.DllUpdateHelper.RunAsync(args));
+            Shutdown(exitCode);
+            return;
+        }
+        // 下拉列表展开时，列表内容在独立 Popup 里，不经过 ComboBox 的视觉树，
+        // 所以在展开事件上给 Popup 内容挂一次滚轮处理，鼠标停在列表上即可滚动。
+        EventManager.RegisterClassHandler(typeof(System.Windows.Controls.ComboBox),
+            FrameworkElement.LoadedEvent, new RoutedEventHandler(ComboLoaded), true);
         // GCU 预热窗口：首次安装本程序 / 首次装载 GCU / 从 EC 切回 GCU 后 5 分钟内，
         // GCU 未就绪属正常，不作为故障上报。
-        L_Mechrevo.WpfP0.Services.WpfBackend.BeginGcuWarmupOnStartup();
+        if (L_Mechrevo.WpfP0.Services.WpfBackend.IsTongfangFamily)
+        {
+            L_Mechrevo.WpfP0.Services.WpfBackend.BeginGcuWarmupOnStartup();
+        }
         // 官方控制台对齐放在最前面：EC 模式下如果官方 GCU 还开着（界面/服务），先关掉，
         // 避免它和本地 EC 抢档位/按键；GCU 模式下只关界面（开了隔离时）。
         _ = System.Threading.Tasks.Task.Run(() =>
         {
             try
             {
+                if (!L_Mechrevo.WpfP0.Services.WpfBackend.IsTongfangFamily) return;
                 if (L_Mechrevo.WpfP0.Services.WpfBackend.EcModeActive)
                 {
                     // 开机就是 EC 模式：挂上"GCU 又起来了就再停一次"的守护（GCU 是手动服务，会被按需拉起）。
@@ -77,13 +200,7 @@ public partial class App : Application
                 Logger.WriteLine("[camera] 探测预热失败（已吞掉）：" + ex.GetType().Name + " " + ex.Message);
             }
         }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-        // 独立更新器必须先于单实例/UI/硬件初始化处理，避免更新器加载安装目录里的旧 DLL。
-        if (L_Mechrevo.WpfP0.Services.DllUpdateHelper.TryHandle(e.Args, out int updateExitCode))
-        {
-            Environment.ExitCode = updateExitCode;
-            Shutdown();
-            return;
-        }
+
         // ⭐ task-24：`--ui-probe` 优先无界面处理（等价旧 Program.cs:340-343：必须在单实例互斥体之前，
         //   预览/帮助不建主窗、不连硬件。list=退出 0；未知能力档/窗体=退出 2；正常启动不受影响）。
         if (L_Mechrevo.WpfP0.Services.UiProbeRunnerService.TryHandleHeadless(e.Args, out int uiProbeExitCode))
@@ -194,9 +311,12 @@ public partial class App : Application
                 : null;
         try
         {
-            Logger.WriteError("[gcu-ready] 载荷=" + (L_Mechrevo.WpfP0.Services.WpfBackend.GcuPayloadMissing ? "缺失" : "存在")
-                + " · " + L_Mechrevo.WpfP0.Services.WpfBackend.GcuPayloadDetail
-                + " · 控制端口 13688=" + (L_Mechrevo.WpfP0.Services.WpfBackend.GcuControlPortReachable ? "通" : "不通"));
+            if (L_Mechrevo.WpfP0.Services.WpfBackend.IsTongfangFamily)
+            {
+                Logger.WriteError("[gcu-ready] 载荷=" + (L_Mechrevo.WpfP0.Services.WpfBackend.GcuPayloadMissing ? "缺失" : "存在")
+                    + " · " + L_Mechrevo.WpfP0.Services.WpfBackend.GcuPayloadDetail
+                    + " · 控制端口 13688=" + (L_Mechrevo.WpfP0.Services.WpfBackend.GcuControlPortReachable ? "通" : "不通"));
+            }
         }
         catch (Exception ex)
         {
@@ -342,13 +462,38 @@ public partial class App : Application
         }
     }
 
-    protected override void OnExit(ExitEventArgs e)
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
-        // HID 单键键盘：动态刷帧效果在退出前切回「单色常亮」，
-        // 否则帧流一停键盘就停在半帧/乱色。非 HID 通道内部直接跳过。
+        HandBackHidKeyboardToFirmware("SessionEnding/关机或重启");
+        base.OnSessionEnding(e);
+    }
+
+    private static void HandBackHidKeyboardToFirmware(string reason)
+    {
         try
         {
-            L_Mechrevo.WpfP0.Services.WpfBackend.rgb?.ParkOnStaticBeforeExit();
+            bool ok = L_Mechrevo.WpfP0.Services.WpfBackend.rgb?.HandBackToFirmware() == true;
+            Logger.WriteLine("[hid-fx] 生命周期交还：" + reason + " ⇒ " + (ok ? "OK" : "跳过或失败"));
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteLine("[hid-fx] 生命周期交还异常：" + reason + " · " + ex.GetType().Name);
+        }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (_intelVoltagePreview)
+        {
+            base.OnExit(e);
+            return;
+        }
+        // 用户退出应用时最后再交还 HID 键盘；与 SessionEnding 共用幂等收尾。
+        HandBackHidKeyboardToFirmware("App.OnExit");
+        // Logo 灯平时只写内存，这里用保存位写回固件，退出后不会回落到单色。
+        try
+        {
+            L_Mechrevo.WpfP0.Services.WpfBackend.HandBackLogoToFirmware();
         }
         catch
         {

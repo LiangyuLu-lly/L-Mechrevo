@@ -6,6 +6,46 @@ namespace MechrevoLite.Hardware;
 /// </summary>
 public static class FeatureVisibility
 {
+	internal static bool IsDeclaredAbsent(string feature)
+	{
+		try
+		{
+			return string.Equals(DeclarationRuntime.ChannelOf(feature), "none", System.StringComparison.OrdinalIgnoreCase);
+		}
+		catch
+		{
+			return false;
+		}
+	}
+
+	internal static bool ControlModeCard(MechrevoHw? hw) =>
+		!DeclarationRuntime.FeatureBlocked("controlMode", "gcu", "ec")
+		&& (hw?.SupportsControlModeSwitch == true || MachineIdentity.Collect().TongfangFamily);
+
+	internal static bool ChargeLimitCard => !DeclarationRuntime.FeatureBlocked("chargeLimit", "ec");
+
+	internal static bool ChargeLimitSliderAllowed => !ChargeGatePin.IsWujieLike();
+
+	internal static bool ChargeLimitUsesSteppedLevels
+	{
+		get
+		{
+			try
+			{
+				return EcChargeLimit.UsesSteppedLevels;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+	}
+
+	internal static bool SyncEcModeVisual => !DeclarationRuntime.Flag("modeSpy", "noVisualSync");
+
+	internal static bool LogoLightAvailable(MechrevoHw? hw) => hw == null
+		|| Architecture.FeatureGate.Get(Architecture.FeatureId.LogoLight, hw).Channel != Architecture.BackendChannel.None;
+
 	/// <summary>自定义档的功耗设定值是否可写（声明表给出可写地址）。</summary>
 	public static bool CustomPowerSettings
 	{
@@ -82,6 +122,13 @@ public static class FeatureVisibility
 				return false;
 			}
 
+			// 无界这类走本机 SMU 的机型：PL2 行本身就是 fPPT（fast），PL4 没有独立写入通道，
+			// 再挂一行 fPPT 只是把同一条判据做成两个滑块（同值不同步）。
+			if (hw.WujieSmuApu)
+			{
+				return false;
+			}
+
 			// 能力位：本机能调 PL4。
 			if (hw.Pl4Adjustable)
 			{
@@ -149,12 +196,8 @@ public static class FeatureVisibility
 				return false;
 			}
 
-			if (!DeclarationRuntime.FeatureBlocked("fanBoost", "ec"))
-			{
-				return true;
-			}
-
-			return hw.SupportsFanBoost;
+			// 声明表明文写 none ⇒ 本机没有这一项，直接不显示（⛔ 不再回退到 hw 的旧判据）。
+			return !DeclarationRuntime.FeatureBlocked("fanBoost", "ec");
 		}
 		catch
 		{

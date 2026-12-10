@@ -161,12 +161,12 @@ namespace MechrevoLite.Hardware
                 {
                     case Family.BaolongdaLocal:
                     {
-                        bool ok = hw.TrySetFanBoostViaBackend(on, out bool confirmed);
-                        return new BoostOutcome(ok ? BoostRoute.Handled : BoostRoute.Failed, confirmed, name);
+                        bool handled = hw.TrySetFanBoostViaBackend(on, out bool confirmed);
+                        return new BoostOutcome(handled && confirmed ? BoostRoute.Handled : BoostRoute.Failed, confirmed, name);
                     }
                     case Family.NucUmiLocal:
                     {
-                        bool ok = NucQuickSwitches.TrySetFanBoost(on, out bool confirmed);
+                        bool ok = TongfangEcQuickSwitches.TrySetFanBoost(on, out bool confirmed);
                         return new BoostOutcome(ok ? BoostRoute.Handled : BoostRoute.Failed, confirmed, name);
                     }
                     case Family.WujieTable:

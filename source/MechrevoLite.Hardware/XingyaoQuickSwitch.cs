@@ -93,37 +93,115 @@ internal static class XingyaoQuickSwitch
         }
     }
 
-    /// <summary>OpenRevo set_kb_sleep_timeout：[3,12,1,0]=常亮，[3,12,0,0]=10 秒。</summary>
-    internal static bool TrySetKeyboardSleepTimeout(bool alwaysOn, out string detail)
-    {
-        detail = "";
-        try
-        {
-            if (!ResolveMailbox(out detail)) return false;
-            byte[] input = new byte[InputSize];
-            input[0] = 0x03;
-            input[1] = 0x0C;
-            input[2] = alwaysOn ? (byte)1 : (byte)0;
-            input[3] = 0x00;
-            byte[]? output = Invoke(input);
-            if (output == null)
-            {
-                detail = "键盘睡眠写入返回空";
-                Logger.WriteError("[xingyao-quick] " + detail);
-                return false;
-            }
-            bool ok = output[0] == 0;
-            detail = $"键盘睡眠 alwaysOn={alwaysOn} status={output[0]} ok={ok} raw={Hex(output, 6)}";
-            if (!ok) Logger.WriteError("[xingyao-quick] " + detail);
-            return ok;
-        }
-        catch (Exception ex)
-        {
-            detail = "键盘睡眠写入异常：" + ex.GetType().Name + " " + ex.Message;
-            Logger.WriteError("[xingyao-quick] " + detail);
-            return false;
-        }
-    }
+	/// <summary>键盘灯状态字（EC 字段 KBST，16 位）：GKBT = [3,0x0B] 读，SKBT = [3,0x0C] 写。</summary>
+	internal static bool TryReadKeyboardState(out int state, out string detail)
+	{
+		state = -1;
+		detail = "";
+		try
+		{
+			if (!ResolveMailbox(out detail))
+			{
+				return false;
+			}
+			byte[] input = new byte[InputSize];
+			input[0] = 0x03;
+			input[1] = 0x0B;
+			byte[]? output = Invoke(input);
+			if (output == null || output.Length < 3)
+			{
+				detail = "键盘灯状态读取返回空/长度不足";
+				return false;
+			}
+			state = output[1] | (output[2] << 8);
+			detail = $"KBST=0x{state:X4} status={output[0]} raw={Hex(output, 6)}";
+			return output[0] == 0;
+		}
+		catch (Exception ex)
+		{
+			detail = "键盘灯状态读取异常：" + ex.GetType().Name + " " + ex.Message;
+			return false;
+		}
+	}
+
+	/// <summary>常亮 = [3,12,1,0]，10 秒 = [3,12,0,0]（已实测）。</summary>
+	internal static bool TrySetKeyboardSleepTimeout(bool alwaysOn, out string detail)
+	{
+		return TrySetKeyboardSleepTimeout(alwaysOn ? 0 : 10, out detail);
+	}
+
+	/// <summary>
+	/// 按秒数写键盘灯状态字。<paramref name="seconds" /> = 0 表示常亮。
+	/// <para>常亮 / 10 秒是实测值；15 / 30 / 60 秒的取值未确认 ⇒ 先试写，再用 GKBT 读回校验，
+	/// 读回不一致就写回原状态并如实报告"未验证成功"，不假装成功。</para>
+	/// </summary>
+	internal static bool TrySetKeyboardSleepTimeout(int seconds, out string detail)
+	{
+		detail = "";
+		try
+		{
+			if (!ResolveMailbox(out detail))
+			{
+				return false;
+			}
+			byte value = ((seconds <= 0) ? ((byte)1) : ((seconds == 10) ? ((byte)0) : ((byte)Math.Min(seconds, 255))));
+			bool verified = seconds <= 0 || seconds == 10;
+			int previous = -1;
+			TryReadKeyboardState(out previous, out string _);
+			if (!TryWriteKeyboardState(value, out string writeDetail))
+			{
+				detail = writeDetail;
+				return false;
+			}
+			if (verified)
+			{
+				detail = writeDetail;
+				return true;
+			}
+			if (TryReadKeyboardState(out int now, out string readDetail) && now == value)
+			{
+				detail = writeDetail + " · 读回一致：" + readDetail;
+				return true;
+			}
+			if (previous >= 0)
+			{
+				TryWriteKeyboardState((byte)(previous & 0xFF), out string _);
+			}
+			detail = $"{seconds} 秒档位的状态字未确认 ⇒ 已写回原状态（原值=0x{Math.Max(previous, 0):X4}）· " + writeDetail;
+			Logger.WriteError("[xingyao-quick] " + detail);
+			return false;
+		}
+		catch (Exception ex)
+		{
+			detail = "键盘灯状态写入异常：" + ex.GetType().Name + " " + ex.Message;
+			Logger.WriteError("[xingyao-quick] " + detail);
+			return false;
+		}
+	}
+
+	private static bool TryWriteKeyboardState(byte value, out string detail)
+	{
+		detail = "";
+		byte[] input = new byte[InputSize];
+		input[0] = 0x03;
+		input[1] = 0x0C;
+		input[2] = value;
+		input[3] = 0x00;
+		byte[]? output = Invoke(input);
+		if (output == null)
+		{
+			detail = "键盘灯状态写入返回空";
+			Logger.WriteError("[xingyao-quick] " + detail);
+			return false;
+		}
+		bool ok = output[0] == 0;
+		detail = $"键盘灯状态写入 value=0x{value:X2} status={output[0]} ok={ok} raw={Hex(output, 6)}";
+		if (!ok)
+		{
+			Logger.WriteError("[xingyao-quick] " + detail);
+		}
+		return ok;
+	}
 
     private static bool TryResolveAction(string key, out int getSfid, out int setSfid)
     {

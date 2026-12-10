@@ -4,19 +4,19 @@
 
 [Setup]
 AppName=L-Mechrevo
-AppVerName=L-Mechrevo beta23.8.6
+AppVerName=L-Mechrevo beta23.8.7
 AppId={{8F4E2C71-9B3A-4D6E-A1C2-7E5B9D0F3A64}
-AppVersion=beta23.8.6
+AppVersion=beta23.8.7
 AppPublisher=L-Mechrevo contributors
 AppCopyright=Copyright (C) 2026 L-Mechrevo contributors. GPL-3.0-only.
 DefaultDirName={autopf}\L-Mechrevo
 DefaultGroupName=L-Mechrevo
-OutputBaseFilename=LM-beta23.8.6-setup
+OutputBaseFilename=LM-beta23.8.7-setup
 UninstallDisplayIcon={app}\L-Mechrevo.exe
 SetupIconFile=files\favicon.ico
-VersionInfoVersion=23.8.6.0
-VersionInfoProductVersion=23.8.6.0
-UninstallDisplayName=L-Mechrevo beta23.8.6
+VersionInfoVersion=23.8.7.0
+VersionInfoProductVersion=23.8.7.0
+UninstallDisplayName=L-Mechrevo beta23.8.7
 Compression=lzma2
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -48,7 +48,6 @@ Source: "files\GCU\shared\README.txt"; DestDir: "{app}\GCU"; Flags: ignoreversio
 Source: "files\GCU\shared\NOTICE.txt"; DestDir: "{app}\GCU"; Flags: ignoreversion
 Source: "files\L-Mechrevo.deps.json"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\L-Mechrevo.dll"; DestDir: "{app}"; Flags: ignoreversion 
-Source: "files\L-Mechrevo.dll.config"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\L-Mechrevo.exe"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\L-Mechrevo.runtimeconfig.json"; DestDir: "{app}"; Flags: ignoreversion 
 Source: "files\LibreHardwareMonitorLib.dll"; DestDir: "{app}"; Flags: ignoreversion 
@@ -70,9 +69,11 @@ Source: "files\Assets\Resources\qrcode1.jpg"; DestDir: "{app}\Assets\Resources";
 Source: "files\Assets\Resources\qrcode2.jpg"; DestDir: "{app}\Assets\Resources"; Flags: ignoreversion 
 Source: "files\Assets\Resources\qrcode3.png"; DestDir: "{app}\Assets\Resources"; Flags: ignoreversion 
 Source: "files\Assets\Resources\qrcode4.png"; DestDir: "{app}\Assets\Resources"; Flags: ignoreversion 
-Source: "files\zh-CN\L-Mechrevo.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
-Source: "files\zh-CN\MechrevoLite.Core.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
-Source: "files\zh-CN\Microsoft.Win32.TaskScheduler.resources.dll"; DestDir: "{app}\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\L-Mechrevo.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\en-US\L-Mechrevo.resources.dll"; DestDir: "{app}\Language\en-US"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\MechrevoLite.Core.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
+Source: "files\Language\en-US\MechrevoLite.Core.resources.dll"; DestDir: "{app}\Language\en-US"; Flags: ignoreversion 
+Source: "files\Language\zh-CN\Microsoft.Win32.TaskScheduler.resources.dll"; DestDir: "{app}\Language\zh-CN"; Flags: ignoreversion 
 Source: "files\LICENSE,2.txt"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion 
 Source: "files\THIRD_PARTY_NOTICES,2.txt"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion 
 Source: "files\更新日志.txt"; DestDir: "{app}"; Flags: ignoreversion 
@@ -81,6 +82,10 @@ Source: "files\usbmmidd_v2\*"; DestDir: "{app}\usbmmidd_v2"; Flags: ignoreversio
 
 ; 2026-10-08：删除原 [Dirs] 段的三条空目录条目（{app}\ru\ / {app}\sv\ / {app}\zh-Hant\）。
 ; 原因同上（本包只带 zh-CN 资源，这三条只会产生空文件夹）。
+
+[InstallDelete]
+; 清理旧版根目录文化卫星程序集，统一迁移到 Language\{culture}。
+Type: filesandordirs; Name: "{app}\zh-CN"
 
 [Run]
 ; 2026-10-05：全新安装前清空用户数据（升级时不执行，见 Check）。卸载全删、升级保留。

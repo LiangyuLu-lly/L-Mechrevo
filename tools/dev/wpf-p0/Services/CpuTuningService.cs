@@ -8,6 +8,11 @@ namespace L_Mechrevo.WpfP0.Services;
 /// </summary>
 internal static class CpuTuningService
 {
+    internal const int IntelVoltageMinMv = MechrevoLite.Hardware.RuntimeCpuTuning.IntelVoltageMinMv;
+    internal const int IntelVoltageMaxMv = MechrevoLite.Hardware.RuntimeCpuTuning.IntelVoltageMaxMv;
+    internal static bool IsIntel => MechrevoLite.Hardware.RuntimeCpuTuning.IsIntel();
+    internal static bool HasChanges => MechrevoLite.Hardware.RuntimeCpuTuning.Instance.HasChanges;
+
     /// <summary>逐核自动跟随是否开启。</summary>
     internal static bool PerCoreAutoApplyEnabled => MechrevoLite.Hardware.RuntimeCpuTuning.PerCoreAutoApplyEnabled;
 
@@ -16,6 +21,20 @@ internal static class CpuTuningService
 
     /// <summary>探查可调项（含逐核区段与 FMax 段）。</summary>
     internal static CpuTuningProbe Probe() => MechrevoLite.Hardware.RuntimeCpuTuning.Instance.Probe();
+
+    internal static CpuTuningProbe ProbeIntelVoltage() => MechrevoLite.Hardware.RuntimeCpuTuning.Instance.ProbeIntelVoltage();
+
+    internal static bool IntelVoltageAutoApplyEnabled => MechrevoLite.Hardware.RuntimeCpuTuning.IntelVoltageAutoApplyEnabled;
+
+    internal static bool SetIntelVoltageAutoApply(bool enabled) => MechrevoLite.Hardware.RuntimeCpuTuning.SetIntelVoltageAutoApply(enabled);
+
+    internal static IReadOnlyDictionary<string, int> LoadSavedIntelVoltage() => MechrevoLite.Hardware.RuntimeCpuTuning.LoadSavedIntelVoltage();
+
+    internal static bool SaveIntelVoltage(IReadOnlyDictionary<string, int> offsets) => MechrevoLite.Hardware.RuntimeCpuTuning.SaveIntelVoltage(offsets);
+
+    internal static CpuTuningResult ApplyAndSaveIntelVoltage(string id, int offset) => MechrevoLite.Hardware.RuntimeCpuTuning.Instance.ApplyAndSaveIntelVoltage(id, offset);
+
+    internal static CpuTuningResult ApplySavedIntelVoltage() => MechrevoLite.Hardware.RuntimeCpuTuning.Instance.ApplySavedIntelVoltage();
 
     /// <summary>核心偏移的可写范围。</summary>
     internal static (int Minimum, int Maximum) CoRange() => MechrevoLite.Hardware.RuntimeCpuTuning.CoRange();

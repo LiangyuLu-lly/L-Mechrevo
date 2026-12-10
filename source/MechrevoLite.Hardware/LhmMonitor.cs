@@ -91,7 +91,7 @@ public class LhmMonitor : IDisposable
 	/// ⭐⭐ 2026-10-18（本机：30 系 CPU 温度 80℃ 不动 · 诊断包 <c>lm-…-161007</c>）：
 	/// ⭐ <b>CPU 温度来源档位</b>（⭐ 数值越小越优先 ✅）。
 	/// <para>⭐ 优先级（⭐ 用户/官方判据）：<c>Tctl/Tdie</c>（AMD 真实结温）＞
-	/// <c>CPU Package</c> / <c>Core Average</c> / <c>Core Max</c>（Intel 封装）＞ 其余（<c>Core #N</c> 等）✅。</para>
+	/// <c>CPU Package</c> ＞ <c>Core Max</c> ＞ 其余（<c>Core Average</c> / <c>Core #N</c> 等）✅。</para>
 	/// <para>⚠️ 「ACPI 热区」不在本枚举里 —— ⭐ 它由 <c>HardwareControl</c> 插在 <see cref="Package" />
 	/// 与 <see cref="Other" /> 之间参与取源 ✅。</para>
 	/// </summary>
@@ -101,12 +101,14 @@ public class LhmMonitor : IDisposable
 		None = 0,
 		/// <summary>⭐⭐ 最优先：⭐ AMD 的 <c>Core (Tctl/Tdie)</c> / <c>CCD (Tdie)</c> —— **真实结温**（官方控制台判据）✅。</summary>
 		TctlTdie = 1,
-		/// <summary>⭐ 次优先：⭐ Intel 判据的 <c>CPU Package</c> / <c>Core Average</c> / <c>Core Max</c> ✅。</summary>
+		/// <summary>⭐ 次优先：⭐ <c>CPU Package</c> ✅；⭐ 再没有就是 <c>Core Max</c> ✅。</summary>
 		Package = 2,
-		/// <summary>⭐ 最后：⭐ 其余温度名（⭐ <c>Core #1</c> 等单核/其他判据 ⚠️ —— 通常比封装/结温低）。</summary>
-		Other = 3,
+		/// <summary>⭐ 第三：⭐ 单核最高值（<c>Core Max</c> / <c>CPU Max</c>）—— 封装读不到时用它 ✅。</summary>
+		CoreMax = 3,
+		/// <summary>⭐ 最后：⭐ 其余温度名（⭐ <c>Core Average</c> / <c>Core #1</c> 等 ⚠️ —— 不进优先档）。</summary>
+		Other = 4,
 		/// <summary>⛔ 不参与选源：⭐ <c>Distance to TjMax</c> 之类语义相反/无关的温度名 ⚠️。</summary>
-		Excluded = 4
+		Excluded = 5
 	}
 
 	/// <summary>
@@ -214,7 +216,9 @@ public class LhmMonitor : IDisposable
 	/// ⭐ 2026-10-18：⭐ 把一个 CPU 温度传感器名**分档**（⭐ 选源用）✅。
 	/// <list type="bullet">
 	/// <item><c>Tctl</c> / <c>Tdie</c> ⇒ <see cref="CpuTemperatureTier.TctlTdie" />（⭐ AMD 真实结温，官方判据）✅</item>
-	/// <item><c>CPU Package</c> / <c>Core Average</c> / <c>Core Max</c> ⇒ <see cref="CpuTemperatureTier.Package" />（⭐ Intel 封装）✅</item>
+	/// <item><c>CPU Package</c> ⇒ <see cref="CpuTemperatureTier.Package" />（⭐ 封装温度，优先）✅</item>
+	/// <item><c>Core Max</c> / <c>CPU Max</c> ⇒ <see cref="CpuTemperatureTier.CoreMax" />（⭐ 单核最高值：封装读不到时用它）✅</item>
+	/// <item><c>Core Average</c> ⇒ <see cref="CpuTemperatureTier.Other" />（⭐ 均值：⛔ 不进优先档）⚠️</item>
 	/// <item><c>Distance to TjMax</c> 之类 ⇒ <see cref="CpuTemperatureTier.Excluded" />（⭐ 语义相反，⛔ 不参与）⚠️</item>
 	/// <item>其余（<c>Core #N</c> 等）⇒ <see cref="CpuTemperatureTier.Other" /> ✅</item>
 	/// </list>
@@ -235,11 +239,15 @@ public class LhmMonitor : IDisposable
 		{
 			return CpuTemperatureTier.TctlTdie;
 		}
-		if (name.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0
-			|| name.IndexOf("Core Average", StringComparison.OrdinalIgnoreCase) >= 0
-			|| name.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0)
+		if (name.IndexOf("CPU Package", StringComparison.OrdinalIgnoreCase) >= 0)
 		{
 			return CpuTemperatureTier.Package;
+		}
+		// 单核最高值（Core Max / CPU Max）：封装读不到时的次选。
+		if (name.IndexOf("Core Max", StringComparison.OrdinalIgnoreCase) >= 0
+			|| name.IndexOf("CPU Max", StringComparison.OrdinalIgnoreCase) >= 0)
+		{
+			return CpuTemperatureTier.CoreMax;
 		}
 		return CpuTemperatureTier.Other;
 	}
@@ -275,7 +283,7 @@ public class LhmMonitor : IDisposable
 
 	/// <summary>
 	/// ⭐ 2026-10-18（本机：CPU 温度 80℃ 不动）：⭐ <b>本轮选源</b> ✅ ——
-	/// ⭐ 在**本轮全部** CPU 温度传感器里按 <c>Tctl/Tdie &gt; CPU Package &gt; Core Max/其余</c> 选一个 ✅；
+	/// ⭐ 在**本轮全部** CPU 温度传感器里按 <c>Tctl/Tdie &gt; CPU Package &gt; Core Max &gt; 其余</c> 选一个 ✅；
 	/// ⭐ 同档多个（⭐ 如 CCD1/CCD2 两个 Tdie）⇒ ⭐ **取最高值**（⭐ 最接近"整颗 CPU 最热处" ✅）。
 	/// <para>⚠️⚠️ 这条**必须在每轮 <see cref="Update" /> 里重新执行** —— 以前用
 	/// <c>!CpuTemperature.HasValue</c> 做闸门 ⇒ ⭐ 一个实例只在第一次读到值后**再也不更新** ❌
@@ -348,6 +356,13 @@ public class LhmMonitor : IDisposable
 	public string GpuLoadSensorName { get; private set; }
 
 	/// <summary>
+	/// ⭐ **显卡遥测能力位**：本轮 Update 里枚举到了任意 GPU 硬件（独显或核显，⛔ 不看机型名）。
+	/// <para>用途：界面「显卡」那一行该不该显示 —— 有传感器就显示，没有就收起。
+	/// ⛔ 每轮不重置：一旦见过就保持（避免瞬时读不到导致整行闪没）。</para>
+	/// </summary>
+	public bool GpuHardwareSeen { get; private set; }
+
+	/// <summary>
 	/// ⭐ 2026-10-18：⭐ 判断某 <c>Load</c> 传感器是不是"GPU 核心负载"✅。
 	/// <para>⭐ LHM 实测名字：⭐ NVIDIA = <c>GPU Core</c>（⭐ 生产被关）· ⭐ AMD 核显 = <c>D3D 3D</c> ✅。</para>
 	/// <para>⚠️ 刻意排除：⭐ <c>Memory</c> / ⭐ <c>Video</c> / ⭐ <c>Bus</c> / ⭐ <c>Copy</c> —— ⭐ 那些不是核心 3D 占用 ⚠️。</para>
@@ -398,7 +413,7 @@ public class LhmMonitor : IDisposable
 	/// <summary>
 	/// ⭐ 判断某个 CPU 温度传感器名是不是我们要的。
 	/// <para>⭐ 依据实测（⭐ `--sensor-dump`）：⭐ AMD 上是 ⭐ <c>Core (Tctl/Tdie)</c> ✅；
-	/// ⭐ Intel 上通常是 ⭐ <c>CPU Package</c> / ⭐ <c>Core Average</c> / ⭐ <c>Core Max</c> ✅。</para>
+	/// ⭐ Intel 上通常是 ⭐ <c>CPU Package</c> / ⭐ <c>Core Average</c> / ⭐ <c>Core Max</c> ✅（⭐ 仍会收集，只是 <c>Core Max</c> 选源档位更低）。</para>
 	/// <para>⚠️ 刻意**不取** <c>Distance to TjMax</c>（⭐ 那是"距离上限还有多少度"，⭐ 语义相反 ❌）；
 	/// ⭐ 也**不取**各种 <c>Core #N</c> 单核值（⭐ 想优先要"封装/最高"那种整体值 ✅）。</para>
 	/// </summary>
@@ -576,6 +591,10 @@ public class LhmMonitor : IDisposable
 				{
 					flag |= item.HardwareType == HardwareType.GpuNvidia;
 					flag2 |= item.HardwareType == HardwareType.GpuAmd;
+					if (IsGpuHardwareType(item.HardwareType))
+					{
+						GpuHardwareSeen = true;
+					}
 					if (item.HardwareType == HardwareType.Cpu)
 					{
 						cpuHardwareCount++;

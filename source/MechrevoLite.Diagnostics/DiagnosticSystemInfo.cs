@@ -163,6 +163,47 @@ stringBuilder.Append(DiagnosticBackendRouteInfo.Build());
 		handler.AppendLiteral("管理员运行: ");
 		handler.AppendFormatted(YesNo(Safe(() => ProcessHelper.IsUserAdministrator())));
 		stringBuilder6.AppendLine(ref handler);
+		// 程序文件指纹：同版本号不同构建（热替换 DLL、局部重编）靠 SHA256 前 16 位区分。
+		try
+		{
+			StringBuilder sbFp = new StringBuilder();
+			string[] dllNames = new string[2] { "L-Mechrevo.dll", "MechrevoLite.Core.dll" };
+			foreach (string dllName in dllNames)
+			{
+				string dllPath = Path.Combine(AppContext.BaseDirectory, dllName);
+				if (!File.Exists(dllPath))
+				{
+					sbFp.Append(" · " + dllName + "=缺失");
+					continue;
+				}
+				FileInfo dllInfo = new FileInfo(dllPath);
+				string fileVer = "";
+				try
+				{
+					fileVer = System.Diagnostics.FileVersionInfo.GetVersionInfo(dllPath).FileVersion ?? "";
+				}
+				catch
+				{
+				}
+				string sha = "";
+				try
+				{
+					byte[] hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(dllPath));
+					sha = Convert.ToHexString(hash)[..16];
+				}
+				catch
+				{
+				}
+				sbFp.Append(" · " + dllName + "=" + (string.IsNullOrEmpty(fileVer) ? "无版本" : fileVer) + " · " + dllInfo.Length + " B · " + dllInfo.LastWriteTime.ToString("yyyy-MM-dd HH:mm") + " · SHA256前16=" + (string.IsNullOrEmpty(sha) ? "读取失败" : sha));
+			}
+			sb.AppendLine("程序文件指纹:" + sbFp.ToString());
+			sb.AppendLine("  说明: 同版本号不同构建也能靠 SHA256 前 16 位区分；文件不在安装目录会写「缺失」。");
+		}
+		catch (Exception exFingerprint)
+		{
+			// 只写异常类型：Message 里可能带完整安装路径（含用户名）。
+			sb.AppendLine("⚠️ 程序文件指纹读取失败（已吞掉）：" + exFingerprint.GetType().Name);
+		}
 		sb.AppendLine();
 	}
 

@@ -8,7 +8,7 @@ namespace MechrevoLite.Hardware;
 /// <summary>
 /// 宝龙达（MRID6 / BM5235）充电阈值：按参考实现的收发顺序操作 EC。
 /// <para>启用顺序：身份/AC/状态校验 → 必要时清理原生残留状态 → 写 0x8153=high、0x8154=low（回读一致）
-/// → 写 0x8151=0x0D → 触发 0x8150=0x10 → 轮询 0x8150 归 0 → 校验 0x8152=0x55、0x83C0=0x48、
+/// → 写 0x8151=0x0D → 触发 0x8150=0x10 → 轮询 mailbox 命令/忙位清零 → 校验 0x8152=0x55、0x83C0=0x48、
 /// 0x83A1/0x83A2 与写入一致、0x83A0 已稳定。</para>
 /// <para>关闭顺序：0x8151=0x0F → 触发 → 轮询 → 校验 0x8152=0x55、0x83C0=0x00。</para>
 /// <para>失败不重试、不做清理写；只写 0x8150/0x8151/0x8153/0x8154 四个白名单地址。</para>
@@ -52,15 +52,30 @@ internal static class BatteryLimitWriter
 			detail = "非宝龙达机型 ⇒ 不读 EC（0 读 0 写）";
 			return false;
 		}
-		bool highOk = ReadEc(HighRegister, out high);
-		bool lowOk = ReadEc(LowRegister, out low);
-		bool modeOk = ReadEc(ModeRegister, out mode);
-		detail = "0x83A1=" + Fmt(high) + " · 0x83A2=" + Fmt(low) + " · 0x83C0=" + Fmt(mode);
-		return highOk && lowOk && modeOk;
+		// 状态读取与限充事务独立。整组状态由同一通道读取。
+		if (BaolongdaVendorEc.EnsureReady())
+		{
+			bool highOk = ReadVendorEc(HighRegister, out high);
+			bool lowOk = ReadVendorEc(LowRegister, out low);
+			bool modeOk = ReadVendorEc(ModeRegister, out mode);
+			bool ok = highOk && lowOk && modeOk;
+			LastReadChannel = ok ? "vendor" : "vendor-failed";
+			detail = "厂商 EC：0x83A1=" + Fmt(high) + " · 0x83A2=" + Fmt(low) + " · 0x83C0=" + Fmt(mode);
+			Logger.WriteLineIfChanged("battery-state", "[battery-ec] " + detail);
+			return ok;
+		}
+		bool acpiHigh = ReadPawnIoEc(HighRegister, out high);
+		bool acpiLow = ReadPawnIoEc(LowRegister, out low);
+		bool acpiMode = ReadPawnIoEc(ModeRegister, out mode);
+		bool acpiOk = acpiHigh && acpiLow && acpiMode;
+		LastReadChannel = acpiOk ? "pawnio-acpi" : "pawnio-acpi-failed";
+		detail = "PawnIO ACPI-EC：0x83A1=" + Fmt(high) + " · 0x83A2=" + Fmt(low) + " · 0x83C0=" + Fmt(mode);
+		return acpiOk;
 	}
 
 	/// <summary>启用限充（默认要求 SOC &lt; high）。</summary>
 	private static readonly object RetryGate = new object();
+	private static readonly object OperationGate = new object();
 	private static long _lastAttemptTick;
 	private static int _failureStreak;
 
@@ -110,12 +125,25 @@ internal static class BatteryLimitWriter
 	/// </summary>
 	internal static bool TryEnable(int low, int high, bool allowInitialDischarge, out string detail)
 	{
+		lock (OperationGate)
+		{
+			return TryEnableSerialized(low, high, allowInitialDischarge, out detail);
+		}
+	}
+
+	private static bool TryEnableSerialized(int low, int high, bool allowInitialDischarge, out string detail)
+	{
 		if (!TryBeginAttempt("启用", out detail))
 		{
 			return false;
 		}
 		bool ok = TryEnableCore(low, high, allowInitialDischarge, out detail);
 		NoteAttemptResult(ok);
+		if (!ok)
+		{
+			// 失败原因写进日志，诊断包才能定位（界面只显示一行）。
+			Logger.WriteLineIfChanged("battery-apply-fail", "[battery] 限充下发失败：low=" + low + "% high=" + high + "% ⇒ " + detail);
+		}
 		return ok;
 	}
 
@@ -136,7 +164,7 @@ internal static class BatteryLimitWriter
 			}
 			log.AppendLine("参数：low=" + low + "% · high=" + high + "%");
 
-			if (!TryReadEcIdentityAny(out string idNote))
+			if (!TryReadPawnIoEcIdentity(out string idNote))
 			{
 				detail = log + "⛔ EC 身份未通过：" + idNote;
 				return false;
@@ -263,6 +291,14 @@ internal static class BatteryLimitWriter
 	/// <summary>关闭限充（恢复默认充电）；失败不重试。</summary>
 	internal static bool TryDisable(out string detail)
 	{
+		lock (OperationGate)
+		{
+			return TryDisableSerialized(out detail);
+		}
+	}
+
+	private static bool TryDisableSerialized(out string detail)
+	{
 		if (!TryBeginAttempt("关闭", out detail))
 		{
 			return false;
@@ -282,7 +318,7 @@ internal static class BatteryLimitWriter
 				detail = "非宝龙达机型 ⇒ 不执行限充写入（0 读 0 写）";
 				return false;
 			}
-			if (!TryReadEcIdentityAny(out string idNote))
+			if (!TryReadPawnIoEcIdentity(out string idNote))
 			{
 				detail = "⛔ EC 身份未通过：" + idNote;
 				return false;
@@ -437,6 +473,12 @@ internal static class BatteryLimitWriter
 		{
 			if (Array.IndexOf(NormalStates, snapshot.State) < 0)
 			{
+				// 宝龙达固件的空闲/在充状态值不在枚举内：模式=0 表示限充未激活，可以直接下发阈值。
+				if (BatteryLimitPlatform.IsBaolongdaMachine())
+				{
+					log.AppendLine("⚠️ 正常模式 state=" + Fmt(snapshot.State) + " 未在枚举内 ⇒ 按空闲处理，继续下发");
+					return true;
+				}
 				log.AppendLine("⛔ 正常模式下 state=" + Fmt(snapshot.State) + " 不是已知状态");
 				return false;
 			}
@@ -469,14 +511,32 @@ internal static class BatteryLimitWriter
 		return snapshot.Substate == 0 && (snapshot.StateFlags & 7) == 0;
 	}
 
+	private static bool IsMailboxIdle(int value)
+	{
+		// 仅接受已观察到的空闲编码：0x00 与 0x40。诊断出现 0xC0→0x40，差异只在 bit7；
+		// 0xC0/其它未知值先等待，超时不发命令，避免把未知状态当空闲。
+		return value == 0x00 || value == 0x40;
+	}
+
 	private static bool CheckMailbox(int expectedMode, StringBuilder log)
 	{
-		if (!ReadEc(EcPortIo.BatteryTriggerRegister, out int trigger) || trigger != 0)
+		long deadline = Environment.TickCount64 + TimeoutMs;
+		int trigger = -1;
+		while (Environment.TickCount64 <= deadline)
 		{
-			log.AppendLine("⛔ 0x8150=" + Fmt(trigger) + " ≠ 0 ⇒ 有未完成事务，不发命令");
+			if (ReadPawnIoEc(EcPortIo.BatteryTriggerRegister, out trigger) && IsMailboxIdle(trigger))
+			{
+				break;
+			}
+			Thread.Sleep(50);
+		}
+		if (!IsMailboxIdle(trigger))
+		{
+			log.AppendLine("⛔ 0x8150=" + Fmt(trigger) + "（仅 0x00/0x40 视为空闲）⇒ Mailbox 未空闲，等待 " + TimeoutMs + "ms 后不发命令");
 			return false;
 		}
-		if (!ReadEc(ModeRegister, out int mode) || mode != expectedMode)
+		if (trigger == 0x40) log.AppendLine("0x8150=0x40（已观察到的空闲状态编码）⇒ 允许继续");
+		if (!ReadPawnIoEc(ModeRegister, out int mode) || mode != expectedMode)
 		{
 			log.AppendLine("⛔ 0x83C0=" + Fmt(mode) + " ≠ 期望 " + Fmt(expectedMode) + " ⇒ 不发命令");
 			return false;
@@ -488,7 +548,7 @@ internal static class BatteryLimitWriter
 	{
 		// 2026-10-21：触发前 mailbox 校验应针对“当前模式”，不是“目标模式”——
 		// 目标模式要等触发执行完才会变（关闭时当前 0x48、目标 0x00）；拿目标去校验会永远判“不发命令”。
-		if (!ReadEc(ModeRegister, out int currentMode))
+		if (!ReadPawnIoEc(ModeRegister, out int currentMode))
 		{
 			log.AppendLine("⛔ 0x83C0 读不到 ⇒ 不发命令");
 			return false;
@@ -497,32 +557,32 @@ internal static class BatteryLimitWriter
 		{
 			return false;
 		}
-		if (!EcPortIo.TryWriteBatteryTriggerPulse(out _))
+		if (!TryTriggerBattery(out _))
 		{
-			log.AppendLine("⛔ 触发写 0x8150=0x10 失败");
+			log.AppendLine("⛔ 厂商 EC/备用通道触发写 0x8150=0x10 失败");
 			return false;
 		}
 		long start = Environment.TickCount64;
 		int last = -1;
 		while (Environment.TickCount64 - start <= TimeoutMs)
 		{
-			if (ReadEc(EcPortIo.BatteryTriggerRegister, out last) && last == 0)
+			if (ReadPawnIoEc(EcPortIo.BatteryTriggerRegister, out last) && IsMailboxIdle(last))
 			{
 				break;
 			}
 			Thread.Sleep(20);
 		}
-		if (last != 0)
+		if (!IsMailboxIdle(last))
 		{
-			log.AppendLine("⛔ 等待 0x8150 归 0 超时（最后=" + Fmt(last) + "）⇒ 不重试");
+			log.AppendLine("⛔ 等待 0x8150 mailbox 空闲超时（最后=" + Fmt(last) + "）⇒ 不重试");
 			return false;
 		}
-		if (!ReadEc(ResultRegister, out int result) || result != 0x55)
+		if (!ReadPawnIoEc(ResultRegister, out int result) || result != 0x55)
 		{
 			log.AppendLine("⛔ 命令结果 0x8152=" + Fmt(result) + "（应 0x55）");
 			return false;
 		}
-		if (!ReadEc(ModeRegister, out int mode) || mode != expectedMode)
+		if (!ReadPawnIoEc(ModeRegister, out int mode) || mode != expectedMode)
 		{
 			log.AppendLine("⛔ 命令后 0x83C0=" + Fmt(mode) + "（应 " + Fmt(expectedMode) + "）");
 			return false;
@@ -533,46 +593,38 @@ internal static class BatteryLimitWriter
 
 	private static bool WriteParam(int address, int value, string label, StringBuilder log)
 	{
-		bool ok = TryWriteBatteryAny(address, (byte)value, out int readBack);
+		bool ok = TryWriteBatteryViaPawnIo(address, (byte)value, out int readBack);
 		log.AppendLine(label + " ⇒ " + (ok ? "回读 0x" + readBack.ToString("X2") : "失败"));
 		return ok;
 	}
 
 	private static bool WriteCommand(int value, string label, StringBuilder log)
 	{
-		bool ok = TryWriteBatteryAny(EcPortIo.BatteryCommandRegister, (byte)value, out int readBack);
+		bool ok = TryWriteBatteryViaPawnIo(EcPortIo.BatteryCommandRegister, (byte)value, out int readBack);
 		log.AppendLine(label + " ⇒ " + (ok ? "回读 0x" + readBack.ToString("X2") : "失败"));
 		return ok;
 	}
 
-	/// <summary>身份：ACPI 通道优先，失败后走 LPC 通道。</summary>
-	private static bool TryReadEcIdentityAny(out string note)
+	private static bool TryReadPawnIoEcIdentity(out string note)
 	{
-		if (EcPortIo.TryReadEcIdentityAcpi(out _, out _, out note))
+		if (!EcPortIo.TryPrepareBatteryAccess(out string preparation))
 		{
-			note = "ACPI：" + note;
-			return true;
+			note = "PawnIO ACPI-EC：" + preparation;
+			return false;
 		}
-		string acpiNote = note;
-		if (EcLpcIo.TryReadEcIdentity(out _, out _, out note))
-		{
-			// 0x8xxx XRAM 需要先置 0x1060 bit7；LPC 写不可靠，解锁走 ACPI 通道。
-			bool unlocked = EcPortIo.TryUnlockEcRamAcpi(out _, out int after, out string unlockNote);
-			note = "LPC：" + note + " · 解锁：" + (unlocked ? "已确认" : "未确认 " + unlockNote)
-				+ "（0x1060=0x" + (after < 0 ? "读不到" : after.ToString("X2")) + "）";
-			return true;
-		}
-		note = "ACPI：" + acpiNote + " · LPC：" + note;
-		return false;
+		bool ok = EcPortIo.TryReadEcIdentityAcpi(out _, out _, out string identity);
+		note = "PawnIO ACPI-EC：" + identity;
+		return ok;
 	}
 
-	/// <summary>充电阈值写：走 ACPI 通道。</summary>
-	private static bool TryWriteBatteryAny(int address, byte value, out int readBack)
+	private static bool TryWriteBatteryViaPawnIo(int address, byte value, out int readBack)
 	{
-		return EcPortIo.TryWriteBatteryByte(address, value, out readBack);
+		bool ok = EcPortIo.TryWriteBatteryByte(address, value, out readBack);
+		Logger.WriteLineIfChanged("bld-ec-write", "[battery-ec] 限充写入走 PawnIO ACPI-EC（地址=0x" + address.ToString("X4") + " 写=0x" + value.ToString("X2")
+			+ " 回读=" + (readBack < 0 ? "失败" : "0x" + readBack.ToString("X2")) + "）");
+		return ok;
 	}
 
-	/// <summary>触发写入：走 ACPI 通道。</summary>
 	private static bool TryTriggerBattery(out int readBack)
 	{
 		return EcPortIo.TryWriteBatteryTriggerPulse(out readBack);
@@ -595,13 +647,24 @@ internal static class BatteryLimitWriter
 		return snapshot;
 	}
 
-	private static bool ReadEc(int address, out int value)
+	/// <summary>最近一次状态读取的通道。</summary>
+	internal static string LastReadChannel { get; private set; } = string.Empty;
+
+	private static bool ReadVendorEc(int address, out int value)
+	{
+		bool ok = BaolongdaVendorEc.TryReadByte(address, out byte result);
+		value = ok ? result : -1;
+		return ok;
+	}
+
+	private static bool ReadPawnIoEc(int address, out int value)
 	{
 		if (EcPortIo.TryReadByteStable(address, out value, out _, attempts: 3))
 		{
 			return true;
 		}
-		return EcLpcIo.TryReadByteStable(address, out value, out _, attempts: 3);
+		value = -1;
+		return false;
 	}
 
 	private static Snapshot ReadSnapshot()
@@ -620,7 +683,7 @@ internal static class BatteryLimitWriter
 
 	private static int ReadOrMinusOne(int address)
 	{
-		return ReadEc(address, out int value) ? value : -1;
+		return ReadPawnIoEc(address, out int value) ? value : -1;
 	}
 
 	private static string Fmt(int value)

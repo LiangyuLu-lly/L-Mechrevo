@@ -17,8 +17,8 @@
 //
 // ⚠️ 平台差异（⭐ 必须自适应，⛔ 不要写死）：
 //   · 风扇数量：⭐ 蛟龙16Pro = **2 个**（OutData[4..5]=GPU扇 · [6..7]=CPU扇）
-//               ⭐ 联想 N176 = **3 个**（[4..5]=大扇1 · [6..7]=大扇2 · [10..11]=小扇）
-//   · 模式档数：⭐ 蛟龙 = **3 档**（0/1/2）· ⭐ 联想 = **4 档**（0/1/2/3）
+//               部分机型 = **3 个**（[4..5]=主扇1 · [6..7]=主扇2 · [10..11]=第 3 扇）
+//   · 模式档数：本机型 = **3 档**（0/1/2）· 另有 **4 档**（0/1/2/3）机型
 //   · 功能覆盖：⭐ 蛟龙**独有** CPUPower(23) · 键盘灯(16/17/18) · LOGO灯(15)
 //   ⇒ 本类**先用只读试读来判断**（返回长度/有效性），⛔ 不猜、⛔ 不写死。
 //
@@ -60,7 +60,7 @@ internal sealed class BaolongdaWmi : IDisposable
 	/// </summary>
 	internal static readonly string[] PreferredInstanceNames = new string[2]
 	{
-		@"ACPI\PNP0C14\MIFS_0", // 三份开源实现用的（联想 N176 等）
+		@"ACPI\PNP0C14\MIFS_0", // 部分机型用这个名字
 		@"ACPI\PNP0C14\MIFS",   // ⭐ 真机实测到的（机械革命蛟龙16Pro · MRID6-23）
 	};
 
@@ -148,6 +148,13 @@ internal sealed class BaolongdaWmi : IDisposable
 	private readonly string _instancePath;
 	private bool _disposed;
 
+	/// <summary>
+	/// 档位原始值的**顺序**分组（不是品牌判断，是同族固件的两种排布）。
+	/// <para><c>false</c>：静音 2 · 平衡 0 · 性能 1。　<c>true</c>：静音 2 · 平衡 1 · 性能 0。</para>
+	/// <para>⚠️ 两组只差 0 与 1 的归属，<c>2</c> 两边都是静音。</para>
+	/// </summary>
+	private bool _modeMapBalanceIsOne;
+
 	/// <summary>本对象拿到的实例路径（⭐ 诊断用：⭐ 确认到底是不是 `MIFS_0`）。</summary>
 	internal string InstancePath => _instancePath;
 
@@ -207,6 +214,19 @@ internal sealed class BaolongdaWmi : IDisposable
 				return null;
 			}
 			created = new BaolongdaWmi(path);
+			// 档位原始值顺序按机型选表：两组都来自真机读数，⛔ 不是猜的。
+			try
+			{
+				created._modeMapBalanceIsOne = T14Mold.IsMold(out string modeNote);
+				if (created._modeMapBalanceIsOne)
+				{
+					Logger.WriteLine("宝龙达 WMI：档位原始值按「静音 2 / 平衡 1 / 性能 0」解释（" + modeNote + "）");
+				}
+			}
+			catch (Exception ex)
+			{
+				Logger.WriteLine("宝龙达 WMI：档位表判定失败，按默认顺序处理：" + ex.Message);
+			}
 			// ⭐ 拿类 GUID（⭐ 诊断关键：⭐ 若与老同方那份 `B60BFB48-…` 不同，⭐ 就解释了为什么 LegacyMifsWmi 探不到）
 			created.ProbeClassGuid();
 			// ⭐⭐⭐ 2026-10-17（真机致命 bug 修复 · 30 系宝龙达整机失效）：
@@ -374,7 +394,7 @@ internal sealed class BaolongdaWmi : IDisposable
 			return null;
 		}
 
-		// ── ① 逐个试候选实例名（⭐ 真机实测：⭐ 蛟龙是 `MIFS`，⭐ 联想是 `MIFS_0` ⇒ ⭐ 两种都得试 ✅）──
+		// ── ① 逐个试候选实例名（⭐ 真机实测：⭐ 有的机型是 `MIFS`，有的是 `MIFS_0` ⇒ ⭐ 两种都得试 ✅）──
 		foreach (string candidate in PreferredInstanceNames)
 		{
 			try
@@ -475,7 +495,7 @@ internal sealed class BaolongdaWmi : IDisposable
 			if (outData != null)
 			{
 				// ⭐ 蛟龙16Pro：2 个（用 [4..7]）
-				// ⭐ 联想 N176：3 个（还用 [10..11]）
+				// ⭐ 3 扇机型：3 个（还用 [10..11]）
 				// ⚠️ 判据：⭐ 返回长度 ≥ 12 **且** [10..11] 有非零值 ⇒ 认为有第 3 个（小扇）
 				bool hasThird = outData.Length >= 12 && (outData[10] != 0 || outData[11] != 0);
 				FanCount = hasThird ? 3 : 2;
@@ -494,7 +514,7 @@ internal sealed class BaolongdaWmi : IDisposable
 			if (outData != null && outData.Length > 4)
 			{
 				byte raw = outData[4];
-				// ⭐ 蛟龙16Pro 只有 0/1/2；⭐ 联想有 0~3。
+				// ⭐ 蛟龙16Pro 只有 0/1/2；4 档机型有 0~3。
 				// ⚠️ 读不出"支持几档"（⭐ 只能反映**当前**在哪一档），故：
 				//   ⭐ 若当前值 == 3 ⇒ **该机支持 4 档** ✅（⭐ 这是唯一能确定的证据）
 				//   ⭐ 否则按 3 档处理（⭐ 保守，⛔ 不主动写 3 —— 见笔记 4.1 的注意事项 ✅）
@@ -767,8 +787,8 @@ internal sealed class BaolongdaWmi : IDisposable
 	/// <summary>
 	/// 读性能模式，⭐ 返回值与 <see cref="MechrevoHw.OperatingMode" /> 同一判据（⭐ `ConsoleOperatingMode`）：
 	/// <c>0 = Office（办公/静音）· 1 = Gaming（游戏/平衡）· 2 = Turbo（狂暴）</c>。
-	/// <para>⭐ 原始值 → 我们的判据（⭐ 与 <see cref="LegacyMifsWmi.ReadOperatingMode" /> **逐字一致**，⛔ 不另造）：
-	/// 原始 <c>2 → 0</c> · <c>0 → 1</c> · <c>1 或 3 → 2</c>。</para>
+	/// <para>⭐ 原始值 → 判据：<c>2 → 0</c>（静音，两种排布一致）；<c>0</c> 与 <c>1</c> 的归属按
+	/// <see cref="_modeMapBalanceIsOne" /> 选表；<c>3</c> 一律按性能/狂暴处理。</para>
 	/// </summary>
 	internal bool TryReadOperatingMode(out int operatingMode)
 	{
@@ -780,26 +800,44 @@ internal sealed class BaolongdaWmi : IDisposable
 			{
 				return false;
 			}
-			switch (outData[4])
+			byte raw = outData[4];
+			// 静音两边都是 2，先判掉，剩下的 0/1 按机型表分。
+			if (raw == 2)
 			{
-			case 0:
-				operatingMode = 1;
-				return true;
-			case 1:
-			case 3:
-				operatingMode = 2;
-				return true;
-			case 2:
 				operatingMode = 0;
 				return true;
-			default:
-				// ⭐ 2026-10-17：⭐ 未知原始值必须**默认级别可见**（`WriteLine` 的级别由内容判定，
-				//   不保证在「仅错误」下落盘 ⚠️）⇒ ⭐ 用 `WriteError`（⭐ 与 LegacyMifsWmi 同一判据 ✅）
-				Logger.WriteError($"宝龙达 WMI：**未知的性能模式原始值 {outData[4]}**"
-					+ $"（⭐ 响应长度={outData.Length} · 取值下标=4 ⇒ ⭐ 已知映射只覆盖原始 0/1/2/3"
-					+ " ⇒ ⭐ 该机型映射可能与 40 系不同 ⚠️）请把这一行发回");
-				return false;
 			}
+			if (_modeMapBalanceIsOne)
+			{
+				if (raw == 1)
+				{
+					operatingMode = 1;
+					return true;
+				}
+				if (raw == 0 || raw == 3)
+				{
+					operatingMode = 2;
+					return true;
+				}
+			}
+			else
+			{
+				if (raw == 0)
+				{
+					operatingMode = 1;
+					return true;
+				}
+				if (raw == 1 || raw == 3)
+				{
+					operatingMode = 2;
+					return true;
+				}
+			}
+			// 未知原始值必须**默认级别可见**（WriteLine 的级别由内容判定，不保证在「仅错误」下落盘）
+			Logger.WriteError($"宝龙达 WMI：**未知的性能模式原始值 {raw}**"
+				+ $"（响应长度={outData.Length} · 取值下标=4 ⇒ 已知表只覆盖 0/1/2/3"
+				+ " ⇒ 本机可能是第三种排布）请把这一行发回");
+			return false;
 		}
 		catch (Exception ex)
 		{
@@ -810,8 +848,9 @@ internal sealed class BaolongdaWmi : IDisposable
 
 	/// <summary>
 	/// 写性能模式（⭐ 输入判据同 <see cref="TryReadOperatingMode" />）。
-	/// <para>⚠️ 原始值只有 0/1/2 三档（⭐ 蛟龙16Pro）；⭐ 联想那种 4 档机型多一个 <c>3</c>
+	/// <para>⚠️ 原始值只有 0/1/2 三档；4 档机型多一个 <c>3</c>
 	/// —— ⭐ 我们**不主动写 3**（⭐ 保守：⭐ 写错档可能让机器进不期望的状态 ⚠️）。</para>
+	/// <para>⚠️ 0 与 1 的归属按机型表走（见 <see cref="_modeMapBalanceIsOne" />），⛔ 不能写死。</para>
 	/// </summary>
 	internal bool TrySetOperatingMode(int operatingMode)
 	{
@@ -819,13 +858,13 @@ internal sealed class BaolongdaWmi : IDisposable
 		switch (operatingMode)
 		{
 		case 0:
-			raw = 2; // Office/静音 → MIFS 2 = Quiet
+			raw = 2; // 静音 → 2（两组一致）
 			break;
 		case 1:
-			raw = 0; // Gaming/平衡 → MIFS 0 = Balance
+			raw = _modeMapBalanceIsOne ? (byte)1 : (byte)0; // 平衡
 			break;
 		case 2:
-			raw = 1; // Turbo/狂暴 → MIFS 1 = Performance
+			raw = _modeMapBalanceIsOne ? (byte)0 : (byte)1; // 性能/狂暴
 			break;
 		default:
 			Logger.WriteLine($"宝龙达 WMI：拒绝写不支持的判据值 {operatingMode}（⭐ 只接受 0/1/2）");
@@ -848,10 +887,10 @@ internal sealed class BaolongdaWmi : IDisposable
 			Third = third;
 		}
 
-		/// <summary>⭐ 蛟龙16Pro：**GPU 扇**；⭐ 联想 3 扇机型：**大扇 1**。</summary>
+		/// <summary>⭐ 2 扇机型：**GPU 扇**；⭐ 3 扇机型：**主扇 1**。</summary>
 		internal int First { get; }
 
-		/// <summary>⭐ 蛟龙16Pro：**CPU 扇**；⭐ 联想 3 扇机型：**大扇 2**。</summary>
+		/// <summary>⭐ 2 扇机型：**CPU 扇**；⭐ 3 扇机型：**主扇 2**。</summary>
 		internal int Second { get; }
 
 		/// <summary>⭐ 仅 3 扇机型有（**小扇**）；⭐ 2 扇机型为 -1。</summary>
@@ -967,7 +1006,7 @@ internal sealed class BaolongdaWmi : IDisposable
 	/// <summary>
 	/// ⭐ 设风扇手动目标转速（功能号 21）。
 	/// <para>⭐ 协议：<c>InData[4] = fanType</c> · <c>InData[5] = x100 RPM</c> ✅</para>
-	/// <para>⭐ <paramref name="fanType" />：<c>0 = 大扇（蛟龙=GPU / 联想=大扇1）</c> · <c>1 = 小扇</c>。</para>
+	/// <para>⭐ <paramref name="fanType" />：<c>0 = 主扇（2 扇机型=GPU / 3 扇机型=主扇1）</c> · <c>1 = 小扇</c>。</para>
 	/// <para>⭐ <paramref name="speedUnits100Rpm" /> 单位是 ⭐ **x100 RPM**（⭐ 例：35 ⇒ 3500 RPM ✅）。</para>
 	/// <para>⚠️ 只有该通道的手动开关（功能号 20 = <c>[fanType,1]</c>）是开的，这个目标才会被执行 ✅</para>
 	/// </summary>

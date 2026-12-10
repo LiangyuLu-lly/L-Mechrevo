@@ -145,16 +145,16 @@
     <value>Temperature / GPU dynamic boost</value>
   </data>
   <data name="CustomModeWindow_Text_10" xml:space="preserve">
-    <value>SMU fast time (s)</value>
+    <value>fPPT time window (s)</value>
   </data>
   <data name="CustomModeWindow_Text_11" xml:space="preserve">
-    <value>SMU slow time (s)</value>
+    <value>sPPT time window (s)</value>
   </data>
   <data name="CustomModeWindow_Text_12" xml:space="preserve">
-    <value>SMU slow limit (W)</value>
+    <value>sPPT</value>
   </data>
   <data name="CustomModeWindow_Text_13" xml:space="preserve">
-    <value>STAPM time window (s)</value>
+    <value>SPL time window (s)</value>
   </data>
   <data name="CustomModeWindow_Text_14" xml:space="preserve">
     <value>CPU peak power fPPT (W)</value>

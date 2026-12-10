@@ -262,7 +262,9 @@ public static class PerfModeApplyPlanner
 					? (settings.GpuCoreOffset.GetValueOrDefault(), settings.GpuMemoryOffset.GetValueOrDefault())
 					: (0, 0)));
 		}
-		if (caps.SupportsFanBoost && settings.FanBoost.HasValue)
+		// 声明表说本机没有强冷通道 ⇒ 不生成步骤（否则每次切档都会去写一次，注定失败）。
+		if (caps.SupportsFanBoost && settings.FanBoost.HasValue
+			&& !MechrevoLite.Hardware.DeclarationRuntime.FeatureBlocked("fanBoost", "ec", "gcu", "wmi-mailbox"))
 		{
 			list.Add(new PerfApplyStep(PerfApplyStepKind.ApplyFanBoost, null, null, settings.FanBoost.Value ? 1 : 0));
 		}

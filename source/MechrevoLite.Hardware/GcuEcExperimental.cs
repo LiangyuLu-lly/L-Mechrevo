@@ -17,7 +17,6 @@ internal static class GcuEcExperimental
     private static long _lastSelfWriteTicks;
     private static int _lastReadVisual = -1;
     private static int _selfCustomMode;
-    private static string _lastRegisterSnapshot = "";
 
     /// <summary>当前功耗槽是否等于声明里某一档的取值（用于区分同一档位字节下的标准/节能）。</summary>
     private static bool TierSlotsMatch(string key)
@@ -35,23 +34,6 @@ internal static class GcuEcExperimental
     }
 
     /// <summary>风扇五点 PWM（0x743-0x747）：本机型作 L1-L5 档位值，只读采样。</summary>
-    private static string FanFivePoints()
-    {
-        var text = new System.Text.StringBuilder();
-        for (int i = 0; i < 5; i++)
-        {
-            if (!AcpiDriverEc.TryReadByte(1859 + i, out byte value))
-            {
-                continue;
-            }
-            if (text.Length > 0)
-            {
-                text.Append('/');
-            }
-            text.Append(value.ToString("X2"));
-        }
-        return text.Length > 0 ? text.ToString() : "-";
-    }
     private const int FanRampAddress = 1927;
     private static int _probeLogged;
 
@@ -104,53 +86,6 @@ internal static class GcuEcExperimental
     /// <summary>
     /// 档位相关寄存器的变化快照（只读）：固件自己处理按键时，用它看是哪一位在变。
     /// </summary>
-    private static void LogRegisterSnapshot(byte mode, byte clamp, byte custom, byte turbo)
-    {
-        try
-        {
-            AcpiDriverEc.TryReadByte(TriggerAddress, out byte trigger);
-            AcpiDriverEc.TryReadByte(1832, out byte silent);
-            AcpiDriverEc.TryReadByte(1830, out byte whiteLed);
-            AcpiDriverEc.TryReadByte(1831, out byte camFlag);
-            AcpiDriverEc.TryReadByte(1989, out byte isolated);
-            AcpiDriverEc.TryReadByte(0x0727, out byte unit727);
-            AcpiDriverEc.TryReadByte(0x0743, out byte db743);
-            AcpiDriverEc.TryReadByte(0x0746, out byte db746);
-            AcpiDriverEc.TryReadByte(0x072A, out byte biosLevel);
-            AcpiDriverEc.TryReadByte(1987, out byte r1987);
-            AcpiDriverEc.TryReadByte(1904, out byte r1904);
-            AcpiDriverEc.TryReadByte(1977, out byte r1977);
-            AcpiDriverEc.TryReadByte(2000, out byte r2000);
-            AcpiDriverEc.TryReadByte(1958, out byte r1958);
-            AcpiDriverEc.TryReadByte(1857, out byte r1857);
-            AcpiDriverEc.TryReadByte(1927, out byte r1927);
-            AcpiDriverEc.TryReadByte(1990, out byte r1990);
-            string hotkey = " k1987=0x" + r1987.ToString("X2") + " k1904=0x" + r1904.ToString("X2")
-                + " k1977=0x" + r1977.ToString("X2") + " k2000=0x" + r2000.ToString("X2")
-                + " k1958=0x" + r1958.ToString("X2") + " k1857=0x" + r1857.ToString("X2")
-                + " k1927=0x" + r1927.ToString("X2") + " k1990=0x" + r1990.ToString("X2");
-            string extra = " led1830=0x" + whiteLed.ToString("X2") + " cam1831=0x" + camFlag.ToString("X2")
-                + " iso1989=0x" + isolated.ToString("X2") + " u727=0x" + unit727.ToString("X2")
-                + " db743=0x" + db743.ToString("X2") + " db746=0x" + db746.ToString("X2")
-                + " fan5=" + FanFivePoints()
-                + " lvl72A=0x" + biosLevel.ToString("X2") + hotkey;
-            string snapshot = "mode=0x" + mode.ToString("X2") + " trigger=0x" + trigger.ToString("X2")
-                + " turbo=0x" + turbo.ToString("X2") + " silent=0x" + silent.ToString("X2")
-                + " clamp=0x" + clamp.ToString("X2") + " custom=0x" + custom.ToString("X2") + extra;
-            // clamp 是风扇策略位、会自己变，不参与"变化"判定，避免刷日志。
-            string keySnapshot = "mode=0x" + mode.ToString("X2") + " trigger=0x" + trigger.ToString("X2")
-                + " turbo=0x" + turbo.ToString("X2") + " silent=0x" + silent.ToString("X2")
-                + " custom=0x" + custom.ToString("X2") + extra;
-            if (!string.Equals(keySnapshot, _lastRegisterSnapshot, StringComparison.Ordinal))
-            {
-                _lastRegisterSnapshot = keySnapshot;
-                Logger.WriteError("[ec-modespy] " + snapshot);
-            }
-        }
-        catch
-        {
-        }
-    }
 
     /// <summary>本程序最近是否写过 EC 模式寄存器（用于区分外部改档）。</summary>
     internal static bool SelfWroteRecently(int ms = 5000)
@@ -162,8 +97,75 @@ internal static class GcuEcExperimental
     /// 让固件把性能键上报成 ACPI 事件：EC 1857 的 bit0（AP 存在位）置 1。
     /// 该位为 0 时按键由固件内部消化，用户态收不到任何事件。
     /// </summary>
+
+    /// <summary>机型身份里带「无界」/WUJIE 的整机；仅在未声明独立性能键时交还固件。</summary>
+
+    /// <summary>后端路由判定为同方家族（含 EC-only 同方）。</summary>
+    private static bool TongfangFamily()
+        => MechrevoLite.Hardware.BackendRouter.LastDecision?.Identity?.TongfangFamily == true;
+    private static bool NoIndependentPerfKey()
+    {
+        var caps = MechrevoLite.Contracts.MechrevoDeviceCapabilities.Current;
+        string text = ((caps.Model ?? string.Empty) + "|" + (caps.BaseboardProduct ?? string.Empty)
+            + "|" + (caps.SystemFamily ?? string.Empty) + "|" + (caps.SystemSku ?? string.Empty)).ToUpperInvariant();
+        return text.Contains("WUJIE") || text.Contains("无界");
+    }
+
+    /// <summary>把 AP 存在位写回 0：功能键重新由固件消化。返回「当前是否为 0」。</summary>
+    private static bool RestoreApBit()
+    {
+        try
+        {
+            if (!AcpiDriverEc.TryReadByte(1857, out byte ap))
+            {
+                return false;
+            }
+            if ((ap & 0x01) == 0)
+            {
+                return true;
+            }
+            byte target = (byte)(ap & ~0x01);
+            if (!AcpiDriverEc.TryWriteByte(1857, target))
+            {
+                return false;
+            }
+            bool ok = AcpiDriverEc.TryReadByte(1857, out byte back) && (back & 0x01) == 0;
+            Logger.WriteErrorIfChanged("hotkey-ap-restore", "[hotkey] 1857 0x" + ap.ToString("X2") + " → 0x" + target.ToString("X2")
+                + " · 本机无独立性能键 ⇒ 已交还固件（按键上报=" + (!ok) + "）");
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteLine("[hotkey] 交还固件失败：" + ex.Message);
+            return false;
+        }
+    }
+
+
     internal static bool TryEnableHotkeyNotify()
     {
+        // 这套按键上报只对同方家族的 EC 有效：其它家族不碰 0x1857。
+        if (!TongfangFamily())
+        {
+            return false;
+        }
+        // 无界机型默认把功能键交还固件；只有声明了独立性能键的具体型号才启用 AP 上报。
+        bool declaredPerformanceKey = MechrevoLite.Hardware.DeclarationRuntime.Flag("hotkey", "apNotify");
+        if (NoIndependentPerfKey())
+        {
+            RestorePlatformOverride();
+            RestoreCustomModeFlag();
+            if (!declaredPerformanceKey)
+            {
+                return RestoreApBit();
+            }
+        }
+        // 这一位会改掉固件对 Fn 功能行的上报判据（按键编号整体挪一位）⇒ 只有声明的机型才置位。
+        if (!declaredPerformanceKey
+            && MechrevoLite.AppConfig.Get("hotkey_ap_notify", 0) == 0)
+        {
+            return false;
+        }
         try
         {
             if (!AcpiDriverEc.TryReadByte(1857, out byte ap))
@@ -394,7 +396,6 @@ internal static class GcuEcExperimental
                 }
             }
             Logger.WriteErrorIfChanged("gcu-ec-visual-raw", "[gcu-ec] 视觉档读回 mode=0x" + mode.ToString("X2") + " turbo=0x" + turbo.ToString("X2") + " custom=0x" + custom.ToString("X2") + " clamp=0x" + clamp.ToString("X2") + " quiet=" + (quietKnown ? "0x" + quietMode.ToString("X2") : "--") + " ⇒ " + visualMode);
-            LogRegisterSnapshot(mode, clamp, custom, turbo);
             if (_lastReadVisual < 0)
             {
                 _lastReadVisual = visualMode;
@@ -486,6 +487,91 @@ internal static class GcuEcExperimental
         return AcpiDriverEc.TryWriteByte(ModeIndexAddress, (byte)((mode & 0xE0) | 0x10 | (mode & 0x01)));
     }
 
+    /// <summary>机型身份里带「无界」/WUJIE 的整机：固件没有独立自定义档位。</summary>
+    /// <summary>声明表把性能档绑在 EC 通道上（ec 开头）；没声明时按 EC 处理，保持既有行为。</summary>
+    private static bool PerformanceModeDeclaresEc()
+    {
+        string channel = DeclarationRuntime.ChannelOf("performanceMode");
+        if (string.IsNullOrWhiteSpace(channel))
+        {
+            return true;
+        }
+        return channel.StartsWith("ec", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>0x770 平台改写字节：老版本写入的 4/5 会让功能键错位，读到就复位成中性值。</summary>
+    private static void RestorePlatformOverride()
+    {
+        const int PlatformOverrideAddress = 0x770;
+        if (!AcpiDriverEc.TryReadByte(PlatformOverrideAddress, out byte raw))
+        {
+            return;
+        }
+        if (raw != 4 && raw != 5)
+        {
+            return;
+        }
+        bool ok = AcpiDriverEc.TryWriteByte(PlatformOverrideAddress, 0xFF);
+        Logger.WriteErrorIfChanged("platform-override-restore",
+            "[startup] 0x770 平台改写字节=0x" + raw.ToString("X2") + "（老版本写入的残留值）⇒ 复位 0xFF " + (ok ? "成功" : "失败"));
+    }
+
+    /// <summary>0x706 自定义门控：bit0 表示“自定义槽在场”。</summary>
+    /// <para>这个字节同时是风扇曲线的门控：自定义档下发曲线前必须先把它置位，否则曲线不生效。</para>
+    /// <para>记忆里不是自定义档却还留着 bit0 ⇒ 启动时清掉，避免门控卡在“自定义在场”。</para>
+    private static void RestoreCustomModeFlag()
+    {
+        const int CustomGateAddress = 0x706;
+        if (!AcpiDriverEc.TryReadByte(CustomGateAddress, out byte raw))
+        {
+            return;
+        }
+        if ((raw & 0x01) == 0)
+        {
+            return;
+        }
+        string active = MechrevoLite.Mode.ModeSettings.ActiveModeId ?? string.Empty;
+        if (active.StartsWith("custom", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        byte target = (byte)(raw & ~0x01);
+        bool ok = AcpiDriverEc.TryWriteByte(CustomGateAddress, target);
+        Logger.WriteErrorIfChanged("custom-flag-restore",
+            "[startup] 0x706 自定义门控=0x" + raw.ToString("X2") + "（记忆里不是自定义档）⇒ 清 bit0 为 0x"
+            + target.ToString("X2") + (ok ? " 成功" : " 失败"));
+    }
+
+    /// <summary>自定义档只落两个状态位字节：0x706 门控、0x7AB 模式位；功耗与触发一概不写。</summary>
+    private static bool WriteCustomStateOnly()
+    {
+        bool ok = true;
+        if (PlSwitch("customFlag"))
+        {
+            bool gate = AcpiDriverEc.TryWriteByte(CustomModeFlagAddress, 65);
+            Logger.WriteErrorIfChanged("gcu-ec-custom-gate-only",
+                "[gcu-ec] 自定义门控 0x706 ← 0x41 " + (gate ? "成功" : "失败"));
+            ok &= gate;
+        }
+        if (PlSwitch("modeIndex") && AcpiDriverEc.TryReadByte(ModeIndexAddress, out byte currentMode))
+        {
+            // bit4=渲染/性能位；bit7-5 是灯效亮度档、bit0 是使能位，一律保留。
+            byte target = (byte)((currentMode & 0xE0) | 0x10 | (currentMode & 0x01));
+            bool modeOk = AcpiDriverEc.TryWriteByte(ModeIndexAddress, target);
+            Logger.WriteErrorIfChanged("gcu-ec-custom-mode-only",
+                "[gcu-ec] 自定义模式字节 0x7AB ← 0x" + target.ToString("X2") + (modeOk ? " 成功" : " 失败"));
+            ok &= modeOk;
+        }
+        return ok;
+    }
+
+    private static bool NoFirmwareCustomSlot()
+    {
+        var caps = MechrevoLite.Contracts.MechrevoDeviceCapabilities.Current;
+        string text = ((caps.Model ?? string.Empty) + "|" + (caps.BaseboardProduct ?? string.Empty)
+            + "|" + (caps.SystemFamily ?? string.Empty) + "|" + (caps.SystemSku ?? string.Empty)).ToUpperInvariant();
+        return text.Contains("WUJIE") || text.Contains("无界");
+    }
     internal static bool TryApplyMode(int visualMode, out string detail)
     {
         detail = "";
@@ -494,10 +580,18 @@ internal static class GcuEcExperimental
             detail = "EC 通道未启用";
             return false;
         }
-        if (visualMode is not (0 or 1 or 2 or 3))
+        // 本机固件没有自定义档位：自定义只由软件记忆表达，⛔ 不能落到 EC 档位字节上。
+        // 自定义档的档位/功耗字节本机由软件记忆表达，不落到 EC 上；
+        // 但门控字节 0x706 必须写 —— 它同时是风扇曲线的门控（实测）。
+        if (visualMode == 3 && (NoFirmwareCustomSlot() || !PerformanceModeDeclaresEc()))
         {
-            detail = "EC 通道只处理静音/平衡/狂暴/自定义";
-            return false;
+            // 自定义档的档位/功耗字节本机由软件记忆表达，不写；但门控字节必须写：
+        // 它同时是风扇曲线的门控：不置位的话自定义曲线下发不生效。
+            bool flagOk = WriteCustomStateOnly();
+            detail = flagOk
+                ? "本机无固件自定义档：只写门控 0x706 与模式字节 0x7AB，功耗与触发不写"
+                : "本机无固件自定义档：门控或模式字节写入失败";
+            return flagOk;
         }
         try
         {
@@ -519,7 +613,8 @@ internal static class GcuEcExperimental
             }
             byte target = visualMode is 1 or 3 ? (byte)0x10 : (byte)0x00;
             byte mode = (byte)((currentMode & 0xE0) | (target & 0x1E) | (currentMode & 0x01));
-            byte trigger = (byte)((currentTrigger & 0x10) | (visualMode == 2 ? 0x28 : 0x20));
+            // 只改自己那一位：保留快捷开关位与 Logo/彩虹锁存位，只置 bit5 提交、按静音置 bit3。
+            byte trigger = (byte)((currentTrigger & ~0x08) | 0x20 | (visualMode == 2 ? 0x08 : 0x00));
             // 声明了「平衡=工作模式标准 / 静音=工作模式节能 / 狂暴=渲染模式」的机型：
             // 平衡与静音在 EC 上是同一个工作档（0xA0），差别只在参数（由办公预设记录区分）；狂暴走渲染档（0x00）。
             // 未声明 ⇒ 保持原表（静音=0xA0、狂暴/自定义=0x10、其余=0x00）。
