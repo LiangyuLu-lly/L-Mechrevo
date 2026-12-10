@@ -128,15 +128,15 @@ def main() -> int:
     }
     signed = sign_release(args.channel, release, args.signing_key)
 
-    manifest = {"schema": 1, "updated": release_date, "channels": {args.channel: signed}}
     out_path = args.out or os.path.join(os.path.dirname(os.path.abspath(args.setup)), "releases.signed.json")
-    with open(out_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
-    print(f"signed manifest: {out_path}")
     print(f"version={args.version} size={size} sha256={sha}")
     print(f"signature={signed['signature'][:32]}...")
 
     if args.skip_upload:
+        manifest = {"schema": 1, "updated": release_date, "channels": {args.channel: signed}}
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+        print(f"signed manifest: {out_path}")
         return 0
 
     try:
@@ -151,6 +151,24 @@ def main() -> int:
     ssh.connect(args.server, username=args.user, pkey=key, timeout=25, banner_timeout=25, auth_timeout=25)
     sftp = ssh.open_sftp()
     try:
+        # Preserve the other release channels (stable/beta) when publishing one.
+        manifest = None
+        try:
+            with sftp.open("/var/www/usage/api/data/releases.json", "r") as f:
+                existing = json.loads(f.read().decode("utf-8"))
+            if isinstance(existing, dict) and isinstance(existing.get("channels"), dict):
+                manifest = existing
+        except Exception:
+            manifest = None
+        if manifest is None:
+            manifest = {"schema": 1, "channels": {}}
+        manifest["schema"] = 1
+        manifest["updated"] = release_date
+        manifest.setdefault("channels", {})[args.channel] = signed
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+        print(f"signed manifest: {out_path} (channels: {', '.join(sorted(manifest['channels']))})")
+
         remote_setup = f"/var/www/usage/download/{filename}"
         tmp_setup = f"/tmp/{filename}"
         print(f"uploading {filename} ({size} bytes)...")
