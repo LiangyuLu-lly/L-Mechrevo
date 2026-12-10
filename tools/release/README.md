@@ -75,3 +75,24 @@ Upload `icc-signed.json` to `/var/www/usage/api/data/icc-signed.json`. The clien
 verifies the envelope, matches only `auto_match` profiles by panel PnP /
 friendly name / serial / MAC, downloads the ICC, checks its SHA-256/size, and
 imports it. The public list is `https://l-mechrevo.cn/icc/`.
+
+## Crash dumps
+
+The installer enables WER LocalDumps for `L-Mechrevo.exe` into
+`%LOCALAPPDATA%\MechrevoLite\CrashDumps`. Automatic upload is off by default;
+enable "自动上传崩溃转储" in Settings (`crash_dump_upload=1`). The client uploads
+at most two pending dumps per launch and records SHA-256s in
+`%APPDATA%\MechrevoLite\crashdump-uploaded.json`.
+
+Download a dump from `/admin/crash-dumps.php`, then symbolicate it on Windows:
+
+```powershell
+dotnet tool install -g dotnet-dump   # once
+powershell -File tools\release\symbolize-dump.ps1 `
+  -Dump C:\path\L-Mechrevo.exe.1234.dmp `
+  -Upload
+```
+
+The script searches the build/publish PDB directories, runs `clrstack -a`, `pe`,
+`clrmodules` and `threads`, writes a `.symbolized.txt` next to the dump, and with
+`-Upload` prompts for the admin credential and stores the report in the database.

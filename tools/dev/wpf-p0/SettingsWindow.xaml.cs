@@ -504,6 +504,10 @@ public partial class SettingsWindow : Window
             "all" => 2,
             _ => 1
         };
+        CrashDumpUploadCheck.Content = WpfStrings.L(
+            "自动上传崩溃转储（可能包含内存片段，默认关闭）",
+            "Upload crash dumps automatically (may contain memory fragments; off by default)");
+        CrashDumpUploadCheck.IsChecked = AppConfig.Get("crash_dump_upload", 0) == 1;
 
         SetChoices(AppConfig.GetString("igpu_only_ui") ?? "auto", IgpuAutoButton, IgpuShowButton, IgpuHideButton);
         SetChoices(AppConfig.GetString("light_strip_ui") ?? "auto", StripAutoButton, StripShowButton, StripHideButton);
@@ -1230,6 +1234,20 @@ public partial class SettingsWindow : Window
         }
         AppConfig.Set("log_level", item.Tag as string ?? "error");
         Status(WpfStrings.LogLevelSaved);
+    }
+
+    private void CrashDumpUpload_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncing)
+        {
+            return;
+        }
+        bool enabled = CrashDumpUploadCheck.IsChecked == true;
+        AppConfig.Set("crash_dump_upload", enabled ? 1 : 0);
+        AppConfig.Flush();
+        Status(enabled
+            ? WpfStrings.L("已开启崩溃转储自动上传（发生崩溃后下次启动最多上传 2 个）", "Automatic crash dump upload enabled (at most 2 per launch)")
+            : WpfStrings.L("已关闭崩溃转储自动上传", "Automatic crash dump upload disabled"));
     }
 
     private void CheckUpdates_Click(object sender, RoutedEventArgs e)

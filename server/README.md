@@ -10,6 +10,7 @@ This directory is the public, reproducible server code for `l-mechrevo.cn` and
 - API + downloads: `/var/www/usage`.
 - Database: `/var/lib/lm/lm.sqlite`.
 - Diagnostic uploads: `/var/lib/lm/uploads` (outside the web root).
+- Crash dumps: `/var/lib/lm/crashdumps` (outside the web root, 90 days).
 - Backups: `/var/backups/lm` (daily, 14 days).
 
 ## Public endpoints
@@ -22,6 +23,7 @@ This directory is the public, reproducible server code for `l-mechrevo.cn` and
 | `/api/log.php` | POST | Error/log batch with receipt (`batch`/`bytes`/`sha256`) |
 | `/api/feedback.php` | POST | Feedback ticket |
 | `/api/diagnostic.php` | POST | Diagnostic zip upload (max 50 MB) |
+| `/api/crash-dump.php` | POST | Opt-in minidump upload (max 128 MB, SHA-256 dedupe) |
 | `/api/model-registry.php` | GET | Raw model/channel declaration table |
 | `/api/model-registry-signed.php` | GET | Signed registry envelope (client cache) |
 | `/api/icc-manifest.php` | GET | Raw ICC profile manifest |
@@ -115,13 +117,23 @@ Add cron entries:
   `/api/model-registry-signed.php`; the embedded registry remains the fallback.
   The client refreshes in the background and uses the new table on the next
   startup. `/compat/` continues to read the raw endpoint.
-- `CloudIccFetcher` keeps the vendor servers first, then queries the signed
-  `/api/icc-signed.php` manifest with an 8-second budget, then falls back to
-  local ICC files. Only `auto_match` profiles matching the local panel PnP /
-  friendly name / serial / MAC are downloaded; the public `/icc/` page lists
-  manual profiles too. Admin upload is at `/admin/icc.php`; after upload run
+- `CloudIccFetcher` first queries the signed `/api/icc-signed.php` manifest
+  (6-second budget), then the vendor servers, then local ICC files. Only
+  `auto_match` profiles matching the local panel PnP / friendly name / serial /
+  MAC are downloaded; the public `/icc/` page lists manual profiles too. Admin
+  upload is at `/admin/icc.php`; after upload run
   `tools/release/sign-icc-manifest.py` and upload `icc-signed.json`.
 - Community profiles are restricted to `fan-curve` (16 CPU/GPU points,
   255/255 = disabled). Submissions enter `pending`; `/admin/profiles.php`
   approves or deletes them. `/api/profiles.php` only exposes approved entries;
-  the public page is `/profiles/`. Client import is a future release.
+  the public page is `/profiles/`. The fan-curve window lists approved entries,
+  re-validates the SHA-256, previews both channels, and only loads the curve
+  into the editor; applying still requires the user to press Apply.
+- Crash dumps: the installer enables WER LocalDumps for `L-Mechrevo.exe` under
+  `%LOCALAPPDATA%\MechrevoLite\CrashDumps` (mini dump, 5 files). The client
+  uploads at most 2 pending dumps per launch only when the user enables
+  "自动上传崩溃转储" (`crash_dump_upload=1`, default off). The server dedupes by
+  SHA-256 and stores dumps outside the web root for 90 days; `/admin/crash-dumps.php`
+  lists and deletes them. Symbolicate on Windows with
+  `tools/release/symbolize-dump.ps1` (uses `dotnet-dump`, matching PDBs, and can
+  upload the text report back to the admin page).

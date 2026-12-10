@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 const LM_DB_PATH = '/var/lib/lm/lm.sqlite';
 const LM_UPLOAD_DIR = '/var/lib/lm/uploads';
+const LM_CRASH_DIR = '/var/lib/lm/crashdumps';
 
 header('X-Content-Type-Options: nosniff');
 header('Referrer-Policy: no-referrer');
@@ -184,6 +185,12 @@ function lm_schema(PDO $pdo): void
         'payload TEXT, sha256 TEXT, status TEXT DEFAULT "pending", downloads INTEGER DEFAULT 0)'
     );
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_profile_status ON shared_profiles(status)');
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS crash_dumps (' .
+        'sha256 TEXT PRIMARY KEY, received_at TEXT NOT NULL, install_id TEXT, version TEXT, ' .
+        'filename TEXT, size INTEGER, path TEXT, report TEXT, ip_hash TEXT)'
+    );
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_crash_dumps_received ON crash_dumps(received_at)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, window_start INTEGER, count INTEGER)');
 }
 

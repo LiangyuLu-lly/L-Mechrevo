@@ -587,6 +587,9 @@
                     </ComboBox>
                 </Grid>
 
+                <CheckBox x:Name="CrashDumpUploadCheck" Margin="0,0,0,10"
+                          Checked="CrashDumpUpload_Changed" Unchecked="CrashDumpUpload_Changed" />
+
                 <Border Style="{StaticResource Card}">
                     <StackPanel>
                         <TextBlock Text="{x:Static loc:WpfStrings.SettingsWindow_Text_10}" Style="{StaticResource CardTitle}" />

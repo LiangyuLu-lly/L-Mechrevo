@@ -149,6 +149,12 @@ english.RuntimeDeclined=.NET Desktop Runtime 10 (x64) is missing; setup cannot c
 ; To achieve better results after recompilation, use the real language files
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"; 
 Name: "english"; MessagesFile: "compiler:Default.isl";
+
+[Registry]
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\L-Mechrevo.exe"; ValueType: string; ValueName: "DumpFolder"; ValueData: "{localappdata}\MechrevoLite\CrashDumps"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\L-Mechrevo.exe"; ValueType: dword; ValueName: "DumpType"; ValueData: "1"; Flags: uninsdeletekey
+Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\L-Mechrevo.exe"; ValueType: dword; ValueName: "DumpCount"; ValueData: "5"; Flags: uninsdeletekey
+
 [Code]
 // {cm:} 展开不递归处理 {break}，这里统一替换为真实换行。
 function ExpandMsg(Const Name: String): String;
