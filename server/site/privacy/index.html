@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>隐私说明 · L-Mechrevo</title>
+<style>
+body{margin:0;background:#070b14;color:#e4ecf7;font:15px/1.8 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:820px;margin:0 auto;padding:36px 20px 70px}
+h1{font-size:26px;margin:0 0 6px}h2{font-size:17px;margin:28px 0 8px;color:#9bd8ff}
+p,li{color:#b7c6db}a{color:#5ce1ff}code{color:#9bd8ff}
+.muted{color:#6f829e}.box{background:#111a2b;border:1px solid #24344f;border-radius:12px;padding:16px 18px;margin:16px 0}
+</style>
+</head>
+<body><div class="wrap">
+<h1>隐私说明</h1>
+<p class="muted">适用于 L-Mechrevo 客户端与 stats.l-mechrevo.cn 服务。最后更新：2026-12-11。</p>
+
+<div class="box">
+<p><b>一句话：</b>硬件控制在你的电脑本地完成。匿名统计默认需要你在首次引导里确认；你可以随时在「设置 → 隐私与反馈」关闭。日志和诊断包只在出错或你主动提交时上传。</p>
+</div>
+
+<h2>1. 匿名统计（可关闭）</h2>
+<p>客户端会发送一条很小的心跳，用于了解版本、机型和故障分布。字段包括：</p>
+<ul>
+<li>随机安装 ID（不是硬件序列号，不跨设备识别你）</li>
+<li>程序版本、Windows 版本、CPU / GPU 名称、机型 / 项目码 / BIOS 版本、GCU 档位</li>
+<li>是否管理员、键盘 / 灯条能力位、错误计数</li>
+</ul>
+<p><b>不包含：</b>用户名、电脑名、MAC、硬盘/主板序列号、文件内容、浏览记录、账号密码。</p>
+<p>保留 30 天；原始 IP 只保存 SHA-256 哈希用于限流，不用于画像。</p>
+
+<h2>2. 错误日志</h2>
+<p>仅在发生错误或你主动反馈时上传。客户端在上传前会脱敏：用户目录、电脑名、用户名、MAC、序列号、十六进制地址等会被替换。服务端只保留最近 16 KiB 的日志尾部，保留 7 天；同一安装每天最多 30 批，避免刷屏。</p>
+
+<h2>3. 反馈与诊断包（你主动提交）</h2>
+<p>点「问题反馈 → 上传诊断包」时，才会把 zip 上传到服务器。诊断包可能包含系统信息、脱敏日志和配置说明；请先确认内容再上传。诊断包保留 30 天，反馈文字保留 90 天。后台仅维护者可见，使用独立密码保护。</p>
+
+<h2>4. 不做什么</h2>
+<ul>
+<li>不做远程控制、远程执行命令、后台截屏或键盘记录。</li>
+<li>不把硬件控制数据卖给第三方。</li>
+<li>不在你关闭匿名统计后继续发送心跳；已排队但未发送的日志会被清理。</li>
+</ul>
+
+<h2>5. 如何关闭 / 删除</h2>
+<p>客户端：设置 → 隐私与反馈 → 关闭匿名统计；关闭后不再发送心跳和错误日志。</p>
+<p>已上传的数据：发送邮件到 <a href="mailto:liangyulu781@gmail.com">liangyulu781@gmail.com</a>，说明安装 ID 或反馈编号，我们会删除对应记录。无法从匿名心跳反查个人身份。</p>
+
+<h2>6. 服务与安全</h2>
+<p>服务使用 HTTPS；服务器仅开放 22/80/443，SSH 仅密钥登录，后台使用独立 Basic Auth。备份只保存在服务器与本机受控目录，保留 14 天。</p>
+
+<p class="muted">本页是项目自述，不构成法律意见；如你所在地区有更严格的个人信息保护要求，请以当地法律为准。</p>
+<p><a href="https://l-mechrevo.cn/">← 返回官网</a></p>
+</div></body></html>
