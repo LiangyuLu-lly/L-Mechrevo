@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 DIR=/var/backups/lm
 mkdir -p "$DIR"
 STAMP=$(date -u +%Y%m%d-%H%M%S)
