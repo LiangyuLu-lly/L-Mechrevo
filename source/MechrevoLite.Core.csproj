@@ -46,6 +46,7 @@
   <ItemGroup Label="Business dirs (all)">
     <Compile Include="PawnIO\**\*.cs" />
     <Compile Include="MechrevoLite.Battery\**\*.cs" />
+    <Compile Include="MechrevoLite.Community\**\*.cs" />
     <Compile Include="MechrevoLite.Diagnostics\**\*.cs" />
     <Compile Include="MechrevoLite.Display\**\*.cs" />
     <Compile Include="MechrevoLite.Fan\**\*.cs" />

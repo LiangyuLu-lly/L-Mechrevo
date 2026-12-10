@@ -1336,6 +1336,8 @@ internal static bool XingyaoSetKeyboardSleepTimeout(bool alwaysOn, out string de
 
     /// <summary>读一个能力位（调用方给的实例）。</summary>
 
+    internal static string CurrentModelName => HwOrProgram?.Capabilities?.Model ?? "";
+
     internal static bool CapabilityFlag(MechrevoDeviceCapabilities? caps, string capability)
     {
         if (caps == null)

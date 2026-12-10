@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using MechrevoLite;
+using MechrevoLite.Community;
 using MechrevoLite.Mode;
 
 using L_Mechrevo.WpfP0.Resources;
@@ -573,6 +574,23 @@ public partial class FanCurveWindow : Window
             ints[i] = temps[i];
         }
         return ints;
+    }
+
+    internal void ImportCommunityCurve(CommunityFanCurve curve)
+    {
+        CpuCurve.Load(curve.CpuTemps, curve.CpuDuties);
+        if (GpuSection.Visibility == Visibility.Visible)
+        {
+            GpuCurve.Load(curve.GpuTemps, curve.GpuDuties);
+        }
+        _dirty = true;
+        StatusText.Text = "已载入社区曲线「" + curve.Name + "」（未应用）：请核对温度与占空比后点“应用”";
+    }
+
+    private void Community_Click(object sender, RoutedEventArgs e)
+    {
+        CommunityProfilesWindow dialog = new(this) { Owner = this };
+        dialog.ShowDialog();
     }
 
     private void Close_Click(object sender, RoutedEventArgs e)
