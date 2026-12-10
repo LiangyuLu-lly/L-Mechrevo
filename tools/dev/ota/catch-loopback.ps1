@@ -1,6 +1,6 @@
 param(
     [int]$Seconds = 150,
-    [string]$Dir = 'D:\openLM\tmp-ota',
+    [string]$Dir = 'tmp-ota',
     [int]$Port = 13688
 )
 $ErrorActionPreference = 'Continue'

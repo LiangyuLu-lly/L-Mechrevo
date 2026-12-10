@@ -1,7 +1,7 @@
 param(
     [int]$Seconds = 100,
     [string]$Filter = '#',
-    [string]$LogPath = 'D:\openLM\tmp-ota\ota-trigger.txt',
+    [string]$LogPath = 'tmp-ota\ota-trigger.txt',
     [string]$ClientId = 'UWPClient_4',
     [string]$User = 'UWPClient_User_4',
     [string]$Pwd = 'UWPClient_Pwd888881772688_4',

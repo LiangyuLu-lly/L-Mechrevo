@@ -5,9 +5,9 @@
 # 更新器会逐条核对：同名条目必须存在且字节数一致，否则报「更新包文件缺失或大小不符」。
 #
 # 用法：
-#   pwsh -File installer-src\make_update_zip.ps1 -SourceDir D:\openLM\rebuild\lm_fix_build `
-#        -Output D:\openLM\dist\update\LM-beta23.8.4-update.zip `
-#        -Files L-Mechrevo.dll,MechrevoLite.Core.dll -ExtraFiles D:\openLM\dist\update\更新说明.txt
+#   pwsh -File installer-src\make_update_zip.ps1 -SourceDir rebuild\lm_fix_build `
+#        -Output dist\update\LM-beta23.8.4-update.zip `
+#        -Files L-Mechrevo.dll,MechrevoLite.Core.dll -ExtraFiles dist\update\更新说明.txt
 param(
     [Parameter(Mandatory = $true)][string]$SourceDir,
     [Parameter(Mandatory = $true)][string]$Output,

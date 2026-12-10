@@ -1,6 +1,6 @@
 param(
     [int]$Seconds = 300,
-    [string]$LogPath = 'D:\openLM\tmp-ota\mqtt-log.txt',
+    [string]$LogPath = 'tmp-ota\mqtt-log.txt',
     [string]$ClientId = 'UWPClient_4',
     [string]$User = 'UWPClient_User_4',
     [string]$Pwd = 'UWPClient_Pwd888881772688_4'

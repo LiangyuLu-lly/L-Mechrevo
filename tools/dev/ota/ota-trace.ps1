@@ -1,6 +1,6 @@
 param(
     [int]$Seconds = 45,
-    [string]$LogPath = 'D:\openLM\tmp-ota\ota-trace.txt'
+    [string]$LogPath = 'tmp-ota\ota-trace.txt'
 )
 $pub = @'
 using System;

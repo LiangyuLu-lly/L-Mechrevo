@@ -141,8 +141,8 @@ GcuVariantSelection | variant=50 | archive=50.7z | note=GPU generation judge: UN
 复核命令（只读，几秒）：
 
 ```powershell
-. 'D:\openLM\installer-src\files\GCU\Install-Gcu.ps1' -StagingRoot x -TargetDir y   # 只为过 param 绑定
-$v = Get-GcuPayloadIdentity -ServiceDir 'D:\openLM\installer-src\files\GCU\payload-old\40\AiStoneService'
+. 'installer-src\files\GCU\Install-Gcu.ps1' -StagingRoot x -TargetDir y   # 只为过 param 绑定
+$v = Get-GcuPayloadIdentity -ServiceDir 'installer-src\files\GCU\payload-old\40\AiStoneService'
 $v.Sha256
 ```
 

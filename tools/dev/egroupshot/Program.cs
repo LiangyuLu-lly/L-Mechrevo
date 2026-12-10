@@ -98,7 +98,7 @@ internal static class Program
 
 	private static void RunMain(string[] args)
 	{
-		_outDir = ((args.Length > 0) ? args[0] : @"D:\openLM\diagnostics");
+		_outDir = ((args.Length > 0) ? args[0] : @"diagnostics");
 		if (args.Length > 1 && !string.IsNullOrEmpty(args[1]))
 		{
 			_suffix = args[1];

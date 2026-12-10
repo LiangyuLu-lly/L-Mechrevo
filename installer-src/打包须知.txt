@@ -7,9 +7,9 @@ L-Mechrevo 打包须知（约定）
 - 格式：{ "files": [ { "path": "L-Mechrevo.dll", "sha256": "<64位小写hex>", "size": 1512960 }, … ] }
   每条都要能在 zip 里找到同名条目且字节数一致，否则报「更新包文件缺失或大小不符」。
 - 统一用脚本生成，别再手工 Compress-Archive：
-    & installer-src\make_update_zip.ps1 -SourceDir D:\openLM\rebuild\lm_fix_build `
-        -Output D:\openLM\dist\update\LM-<版本>-update.zip `
-        -Files @('L-Mechrevo.dll','MechrevoLite.Core.dll') -ExtraFiles @('D:\openLM\dist\update\更新说明.txt')
+    & installer-src\make_update_zip.ps1 -SourceDir rebuild\lm_fix_build `
+        -Output dist\update\LM-<版本>-update.zip `
+        -Files @('L-Mechrevo.dll','MechrevoLite.Core.dll') -ExtraFiles @('dist\update\更新说明.txt')
   脚本会自动算 sha256/size、写 manifest.json、连同说明一起打包。
 - 打完包自检：解压看 manifest.json 是否存在，且 files 条目与包内文件大小一致。
 最后更新：2026-11-16（新增：增量更新包必须带 manifest.json，统一用 make_update_zip.ps1）
@@ -26,13 +26,13 @@ L-Mechrevo 打包须知（约定）
 - 产物：`installer-src\Output\LM-<版本>-setup.exe`（文件名不带 NoGCU）
   （beta23.8.0 起版本号与主程序同步；此前版本停在各次打包时的号上）。
 - 带 GCU 载荷的 `install_script.iss` 不再默认打包；需要时由本机明确要求再打。
-- 增量更新包（只含变更文件，供覆盖安装）在 `D:\openLM\dist\update\`
+- 增量更新包（只含变更文件，供覆盖安装）在 `dist\update\`
   `LM-<版本>-update.zip`：内含 `L-Mechrevo.dll`、`MechrevoLite.Core.dll`、`更新说明.txt`。
-- 若误产出多余的包，请把它从 `installer-src\Output\` 挪到 `D:\openLM\backup\`，
+- 若误产出多余的包，请把它从 `installer-src\Output\` 挪到 `backup\`，
   保持 Output 目录只留本次要发布的包。
 - ⚠️⚠️ **`install_script_30gcu.iss` 已废弃归档，不要再打包它、也不要再同步它的版本号。**
   2026-10-09 按要求「30GCU专用那个实验归档废弃」移到
-  `D:\openLM\archive\refs\30gcu_iss_20261009\install_script_30gcu.iss`（归档前 127,221 B，
+  `archive\refs\30gcu_iss_20261009\install_script_30gcu.iss`（归档前 127,221 B，
   备份 `backup\snapshots\2026-10\20261009_144812_pre_caplight\installer-src\`）。
   原因：正式包自己就带 `payload\30` 并由 `Select-GcuPayload.ps1` 在目标机按 dGPU 分流到 30 变体，
   「40 与 30 的关系」已简化为「base + 覆盖层」，不再需要独立的 30 专用 setup；同批实验的 40B 变体当时已删除
@@ -41,36 +41,36 @@ L-Mechrevo 打包须知（约定）
   —— 现在磁盘 `payload\40` 只剩 **4** 个覆盖层文件，该 iss 有更多 Source 路径不存在，直接 ISCC 会失败。
   详细复活条件见归档文件顶部横幅。
 - 打包命令（仅在被要求时执行）：
-    & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'D:\openLM\installer-src\install_script_nogcu.iss'
+    & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'installer-src\install_script_nogcu.iss'
 
 【二、打包流程（2026-11-16 复核可用）】
 1. 编译源码（必须 0 错误）：
-     & 'D:\openLM\dotnet-sdk\dotnet.exe' build 'D:\openLM\source\MechrevoLite.Core.csproj' -c Release
-     & 'D:\openLM\dotnet-sdk\dotnet.exe' build 'D:\openLM\tools\dev\wpf-p0\WpfP0.csproj' -c Release
+     & 'dotnet' build 'source\MechrevoLite.Core.csproj' -c Release
+     & 'dotnet' build 'tools\dev\wpf-p0\WpfP0.csproj' -c Release
    ⚠️ 2026-11-16 更正：旧的 `source\L-Mechrevo.csproj` 已不存在，
       主程序工程就是 `tools\dev\wpf-p0\WpfP0.csproj`（AssemblyName=L-Mechrevo）。
 2. publish 到既有目录：
-     & 'D:\openLM\dotnet-sdk\dotnet.exe' publish 'D:\openLM\tools\dev\wpf-p0\WpfP0.csproj' -c Release `
-         -o 'D:\openLM\rebuild\lm_fix_build' '-p:NoWarn=WFO1000%3BCA1416'
+     & 'dotnet' publish 'tools\dev\wpf-p0\WpfP0.csproj' -c Release `
+         -o 'rebuild\lm_fix_build' '-p:NoWarn=WFO1000%3BCA1416'
    ⚠️ 不要用 `dotnet publish @tools\publish_lm.rsp`：本 SDK(10.0.401) 下 rsp 里的
       `-c Release`（空格）与 `;` 分隔的 NoWarn 都会报 MSB1001/MSB1006，
       必须用 `-c:Release` 与 `%3B` 转义（见 2026-10-05 18:00 日志的教训）。
 3. 把 publish 产物合并进 installer-src\files：
-     py -3 D:\openLM\tools\merge_and_clean.py --apply
+     py -3 tools\merge_and_clean.py --apply
    ⚠️ 2026-11-16 实测：该脚本的 WANT 列表只含 L-Mechrevo.*，**不合并 MechrevoLite.Core.dll**，
       必须手动补两行（否则包里还是上一次的 Core）：
-     Copy-Item 'D:\openLM\rebuild\lm_fix_build\MechrevoLite.Core.dll'        'D:\openLM\installer-src\files\' -Force
-     Copy-Item 'D:\openLM\rebuild\lm_fix_build\zh-CN\MechrevoLite.Core.resources.dll' 'D:\openLM\installer-src\files\zh-CN\' -Force
+     Copy-Item 'rebuild\lm_fix_build\MechrevoLite.Core.dll'        'installer-src\files\' -Force
+     Copy-Item 'rebuild\lm_fix_build\zh-CN\MechrevoLite.Core.resources.dll' 'installer-src\files\zh-CN\' -Force
 4. ISCC 打包（必须 0 Warning / 0 Error）：
      默认包（不带 GCU 载荷，2026-11-16 起为正式包）：
-     & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'D:\openLM\installer-src\install_script_nogcu.iss'
+     & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'installer-src\install_script_nogcu.iss'
      -> installer-src\Output\LM-<版本>-NoGCU-setup.exe
      带 GCU 载荷的主包（仅在被要求时）：
-     & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'D:\openLM\installer-src\install_script.iss'
+     & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' 'installer-src\install_script.iss'
      -> installer-src\Output\LM-<版本>-setup.exe
 5. 增量更新包（只含变更文件）：
      把 `L-Mechrevo.dll`、`MechrevoLite.Core.dll`、`更新说明.txt` 压成
-     `D:\openLM\dist\update\LM-<版本>-update.zip`。
+     `dist\update\LM-<版本>-update.zip`。
 
 【三、绝不能动的东西】
 - `installer-src\files\GCU\Select-GcuPayload.ps1` —— 我们自己的 GCU 分流脚本
@@ -196,4 +196,4 @@ L-Mechrevo 打包须知（约定）
   已构建的 `installer-src\files\L-Mechrevo-Launcher.exe` 也已从 `files\` 移出
   （备份在 `backup\iss\r25_20261013_pre_netdl_launcher_removal\`）。
 - ⛔ 打包流程里**删掉**下面这一步（留着也无害：不会再被任何 iss 引用）：
-    & 'D:\openLM\dotnet-sdk\dotnet.exe' build 'D:\openLM\tools\LmLauncherStub\LmLauncherStub.csproj' -c Release
+    & 'dotnet' build 'tools\LmLauncherStub\LmLauncherStub.csproj' -c Release

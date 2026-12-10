@@ -9,7 +9,7 @@
 dotnet build tools\dev\battery-preview\battery-preview.csproj -c Release
 
 # 出图（默认 380 宽，输出 PNG）
-tools\dev\battery-preview\bin\Release\net10.0-windows\battery-preview.exe D:\openLM\_probe\battery-panel.png
+tools\dev\battery-preview\bin\Release\net10.0-windows\battery-preview.exe _probe\battery-panel.png
 ```
 
 - 实例化真实 `BatteryLimitPanel` → `DrawToBitmap`；

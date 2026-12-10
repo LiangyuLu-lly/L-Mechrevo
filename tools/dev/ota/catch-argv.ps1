@@ -1,6 +1,6 @@
 param(
     [int]$Seconds = 180,
-    [string]$LogPath = 'D:\openLM\tmp-ota\argv-capture.log'
+    [string]$LogPath = 'tmp-ota\argv-capture.log'
 )
 $ErrorActionPreference = 'Continue'
 $deadline = (Get-Date).AddSeconds($Seconds)

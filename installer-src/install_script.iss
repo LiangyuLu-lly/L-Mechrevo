@@ -126,7 +126,7 @@ Source: "..\THIRD-PARTY-NOTICES.md"; DestDir: "{app}\LICENSES"; Flags: ignorever
 ;     描述的是当时的布局，已被本段取代 —— 历史注释不回改，以此段为准。
 
 ; 2026-10-10 合规：内嵌的 RyzenSMU.bin 为 LGPL-2.1-or-later，必须随二进制分发许可文本。
-; 0.290.6 曾以 COPYING.PawnIO.txt 之名分发同一文件（见 local-only\_upstream\0.290.6\extract\install_script.iss:32），
+; 0.290.6 曾以 COPYING.PawnIO.txt 之名分发同一文件，
 ; 当前 installer-src 漏掉了它，且我方的 PawnIO 归属段落也被删除 —— 两处一并恢复。
 ; 2026-10-27：PawnIO 模块改为外部文件，不再内嵌 MechrevoLite.Core.dll
 Source: "files\PawnIO\LMechrevo.RyzenSMU.bin"; DestDir: "{app}\PawnIO"; Flags: ignoreversion
