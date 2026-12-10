@@ -176,6 +176,7 @@ tmp_*.ps1
 # 编译必需：第三方引用与 Core 兼容 shim，随源码入库
 !lm_pkg_files/{app}/
 !tools/core-shims/
+!tools/release/
 
 # 协议文档随仓库保留（第三方许可文本）
 !docs/refs/**/LICENSE
