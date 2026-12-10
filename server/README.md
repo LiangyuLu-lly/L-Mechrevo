@@ -27,6 +27,7 @@ This directory is the public, reproducible server code for `l-mechrevo.cn` and
 | `/api/icc-manifest.php` | GET | Raw ICC profile manifest |
 | `/api/icc-signed.php` | GET | Signed ICC manifest envelope (client) |
 | `/api/icc.php?download=<sha>` | GET | ICC profile download |
+| `/api/profiles.php` | GET/POST | Approved community fan-curve profiles / submit |
 | `/download/<file>` | GET | Setup downloads, Range supported |
 | `/source/<file>` | GET | Release source archive and signing public key |
 | `/compat/` | GET | Human-readable model compatibility table |
@@ -120,3 +121,7 @@ Add cron entries:
   friendly name / serial / MAC are downloaded; the public `/icc/` page lists
   manual profiles too. Admin upload is at `/admin/icc.php`; after upload run
   `tools/release/sign-icc-manifest.py` and upload `icc-signed.json`.
+- Community profiles are restricted to `fan-curve` (16 CPU/GPU points,
+  255/255 = disabled). Submissions enter `pending`; `/admin/profiles.php`
+  approves or deletes them. `/api/profiles.php` only exposes approved entries;
+  the public page is `/profiles/`. Client import is a future release.

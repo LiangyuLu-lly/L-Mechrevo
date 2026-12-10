@@ -53,7 +53,7 @@ code{color:#9bd8ff}
 </head>
 <body>
 <h1>L-Mechrevo 后台</h1>
-<p class="muted">生成时间 <?= h(gmdate('Y-m-d H:i:s')) ?> UTC · 数据库 <?= h(LM_DB_PATH) ?> · <a href="icc.php">ICC 校色库</a></p>
+<p class="muted">生成时间 <?= h(gmdate('Y-m-d H:i:s')) ?> UTC · 数据库 <?= h(LM_DB_PATH) ?> · <a href="icc.php">ICC 校色库</a> · <a href="profiles.php">社区配置审核</a></p>
 
 <div class="cards">
   <div class="card">24h 心跳<b><?= h((string)$health['heartbeats_24h']) ?></b></div>

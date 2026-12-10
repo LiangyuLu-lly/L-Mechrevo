@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>社区配置分享 · L-Mechrevo</title>
+<style>
+body{margin:0;background:#070b14;color:#e4ecf7;font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:30px 20px 60px}
+h1{font-size:24px;margin:0 0 6px}h2{font-size:17px;margin:28px 0 10px}p{color:#8fa3bf}a{color:#5ce1ff}
+input,textarea{width:100%;padding:9px 12px;border:1px solid #24344f;border-radius:9px;background:#0d1526;color:#e4ecf7;font:inherit;margin-top:6px}
+textarea{min-height:220px;font:12px/1.5 Consolas,monospace}label{display:block;margin-top:10px;color:#8fa3bf;font-size:12px}
+button{margin-top:12px;padding:8px 14px;border:1px solid #24344f;border-radius:8px;background:#16223a;color:#e4ecf7;cursor:pointer}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin-top:14px}
+.card{background:#111a2b;border:1px solid #24344f;border-radius:12px;padding:14px}
+.card h3{margin:0 0 6px;font-size:15px;color:#9bd8ff}.kv{font-size:12px;color:#8fa3bf;margin-top:6px;word-break:break-word}
+.btn{display:inline-block;margin-top:10px;padding:7px 12px;border:1px solid #24344f;border-radius:8px;text-decoration:none}
+.muted{color:#6f829e}.status{color:#ffb547;margin-top:10px}
+</style>
+</head>
+<body><div class="wrap">
+<h1>社区配置分享</h1>
+<p>当前只接受 <b>16 点风扇曲线</b>（CPU / GPU 各 16 点，255/255 表示禁用点）。提交后进入人工审核，通过后才会公开。下载的配置不会自动套用，请自行核对机型与温度范围。</p>
+<p><a href="https://l-mechrevo.cn/">← 返回官网</a> · <a href="https://l-mechrevo.cn/icc/">ICC 校色库</a></p>
+
+<h2>已公开</h2>
+<p class="muted" id="meta">读取中…</p>
+<div id="list" class="grid"></div>
+
+<h2>提交配置</h2>
+<form id="submit">
+  <label>名称</label><input id="name" maxlength="80" placeholder="例如 安静游戏曲线">
+  <label>机型 / 板号（可选）</label><input id="model" maxlength="80" placeholder="例如 GM5HG0A / 耀世16 Ultra">
+  <label>JSON（schema=1, kind=fan-curve）</label>
+  <textarea id="json"></textarea>
+  <button type="button" id="template">填充 16 点模板</button>
+  <button type="submit">提交审核</button>
+  <p class="status" id="status"></p>
+</form>
+
+<script>
+const API='https://stats.l-mechrevo.cn/api/profiles.php';
+const list=document.getElementById('list'), meta=document.getElementById('meta');
+fetch(API,{cache:'no-cache'}).then(r=>r.ok?r.json():Promise.reject(Error('HTTP '+r.status))).then(d=>{
+  const rows=d.data&&Array.isArray(d.data.profiles)?d.data.profiles:[];
+  meta.textContent='共 '+rows.length+' 个已审核配置';
+  list.innerHTML='';
+  for(const p of rows){
+    const c=document.createElement('article');c.className='card';
+    const h=document.createElement('h3');h.textContent=p.name;c.appendChild(h);
+    const kv=document.createElement('div');kv.className='kv';kv.textContent=(p.kind||'')+' · '+(p.model||'通用')+' · 下载 '+(p.downloads||0)+' 次';c.appendChild(kv);
+    const a=document.createElement('a');a.className='btn';a.href=p.download_url;a.textContent='下载 JSON';c.appendChild(a);
+    list.appendChild(c);
+  }
+}).catch(e=>{meta.textContent='读取失败：'+e.message;});
+
+function points(start,step,maxDuty){
+  const out=[];for(let i=0;i<16;i++){const t=Math.min(120,Math.round(start+i*step));out.push({temp:i<11?t:255,duty:i<11?Math.min(100,Math.round(maxDuty*i/10)):255});}return out;
+}
+document.getElementById('template').onclick=()=>{
+  const data={schema:1,kind:'fan-curve',name:document.getElementById('name').value||'我的曲线',model:document.getElementById('model').value,cpu:points(0,7,100),gpu:points(0,6.5,100)};
+  document.getElementById('json').value=JSON.stringify(data,null,2);
+};
+document.getElementById('submit').onsubmit=async e=>{
+  e.preventDefault();
+  const st=document.getElementById('status');
+  try{
+    const data=JSON.parse(document.getElementById('json').value);
+    data.name=document.getElementById('name').value||data.name||'';
+    data.model=document.getElementById('model').value||data.model||'';
+    const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const j=await r.json();
+    if(!r.ok||!j.ok) throw new Error(j.error||('HTTP '+r.status));
+    st.textContent='已提交，编号 '+j.data.id+'，等待审核。';
+  }catch(err){st.textContent='提交失败：'+err.message;}
+};
+</script></body></html>

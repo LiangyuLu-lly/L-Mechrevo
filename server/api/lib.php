@@ -178,6 +178,12 @@ function lm_schema(PDO $pdo): void
         'auto_match INTEGER DEFAULT 0, size INTEGER, created_at TEXT NOT NULL, status TEXT DEFAULT "approved")'
     );
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_icc_sha ON icc_profiles(sha256)');
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS shared_profiles (' .
+        'id TEXT PRIMARY KEY, created_at TEXT NOT NULL, name TEXT, model TEXT, kind TEXT, schema_version INTEGER, ' .
+        'payload TEXT, sha256 TEXT, status TEXT DEFAULT "pending", downloads INTEGER DEFAULT 0)'
+    );
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_profile_status ON shared_profiles(status)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, window_start INTEGER, count INTEGER)');
 }
 
