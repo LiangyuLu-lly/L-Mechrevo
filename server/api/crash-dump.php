@@ -4,7 +4,7 @@ require __DIR__ . '/lib.php';
 
 lm_cors();
 lm_method('POST');
-lm_rate_limit('crash-dump', 6, 3600);
+lm_rate_limit('crash-dump', 4, 3600);
 
 if (!isset($_FILES['file']) || !is_array($_FILES['file'])) {
     lm_error(400, 'missing file');
@@ -32,6 +32,10 @@ if ($declared !== '' && !hash_equals($sha, $declared)) {
 }
 
 $pdo = lm_db();
+$total = (int)$pdo->query('SELECT COALESCE(SUM(size), 0) FROM crash_dumps')->fetchColumn();
+if ($total > 4 * 1024 * 1024 * 1024) {
+    lm_error(507, 'crash dump storage full');
+}
 $existing = $pdo->prepare('SELECT sha256, size FROM crash_dumps WHERE sha256 = ?');
 $existing->execute([$sha]);
 if ($existing->fetch()) {
