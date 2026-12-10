@@ -12,6 +12,7 @@ namespace L_Mechrevo.WpfP0;
 public partial class FeedbackWindow : Window
 {
     private readonly OriginalStyleWindow _owner;
+    private string _model = "";
 
     public FeedbackWindow(OriginalStyleWindow owner)
     {
@@ -22,6 +23,7 @@ public partial class FeedbackWindow : Window
         try
         {
             string model = L_Mechrevo.WpfP0.Services.WpfBackend.Hw?.Capabilities.Model ?? "";
+            _model = model;
             DeviceText.Text = WpfStrings.FeedbackWindow_xaml_Text + (string.IsNullOrWhiteSpace(model) ? WpfStrings.CommonUnknown : model)
                 + "\n" + WpfStrings.FeedbackSystemLabel + Environment.OSVersion.VersionString;
         }
@@ -94,7 +96,7 @@ public partial class FeedbackWindow : Window
             using HttpClient http = new() { Timeout = TimeSpan.FromMinutes(2) };
             using MultipartFormDataContent form = new();
             form.Add(new StringContent(L_Mechrevo.WpfP0.Services.WpfBackend.ReleaseVersion ?? ""), "ver");
-            form.Add(new StringContent(L_Mechrevo.WpfP0.Services.WpfBackend.Hw?.Capabilities.Model ?? ""), "model");
+            form.Add(new StringContent(_model), "model");
             form.Add(new StringContent("FeedbackWindow upload"), "note");
             using FileStream stream = File.OpenRead(path);
             form.Add(new StreamContent(stream), "file", Path.GetFileName(path));
