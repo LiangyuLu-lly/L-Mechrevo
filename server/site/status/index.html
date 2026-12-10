@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>服务状态 · L-Mechrevo</title>
+<style>
+body{margin:0;background:#070b14;color:#e4ecf7;font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:900px;margin:0 auto;padding:32px 20px}
+h1{font-size:24px;margin:0 0 6px}p{color:#8fa3bf}a{color:#5ce1ff}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:22px 0}
+.card{background:#111a2b;border:1px solid #24344f;border-radius:12px;padding:16px}
+.card b{display:block;font-size:24px;color:#5ce1ff}.muted{color:#6f829e}
+.ok{color:#35c46b}.bad{color:#f0584e}
+</style>
+</head>
+<body><div class="wrap">
+<h1>L-Mechrevo 服务状态</h1>
+<p>更新、心跳、日志、反馈与诊断服务。每 30 秒自动刷新。</p>
+<p id="state" class="muted">读取中…</p>
+<div class="cards" id="cards"></div>
+<p class="muted" id="time"></p>
+<p><a href="https://l-mechrevo.cn/">← 返回官网</a></p>
+</div>
+<script>
+const API='https://stats.l-mechrevo.cn/api/health.php';
+function card(label,value){const d=document.createElement('div');d.className='card';const b=document.createElement('b');b.textContent=value;const s=document.createElement('span');s.className='muted';s.textContent=label;d.appendChild(b);d.appendChild(s);return d;}
+async function tick(){
+  const st=document.getElementById('state'), cards=document.getElementById('cards'), tm=document.getElementById('time');
+  try{
+    const r=await fetch(API,{cache:'no-store'}); if(!r.ok) throw new Error('HTTP '+r.status);
+    const j=await r.json(); if(!j.ok) throw new Error(j.error||'not ok');
+    const d=j.data; st.innerHTML='<span class="ok">● 正常</span> · 数据库可用 · 上传目录'+(d.uploads_writable?'可写':'不可写');
+    cards.innerHTML='';
+    cards.appendChild(card('心跳总数', d.counts.heartbeats));
+    cards.appendChild(card('日志批次', d.counts.logs));
+    cards.appendChild(card('反馈', d.counts.feedback));
+    cards.appendChild(card('诊断包', d.counts.diagnostics));
+    cards.appendChild(card('磁盘可用', (d.disk_free/1024/1024/1024).toFixed(1)+' GB'));
+    tm.textContent='服务器时间 '+d.time;
+  }catch(e){ st.innerHTML='<span class="bad">● 异常</span> · '+e.message; }
+}
+tick(); setInterval(tick,30000);
+</script></body></html>

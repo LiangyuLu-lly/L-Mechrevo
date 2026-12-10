@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>机型兼容表 · L-Mechrevo</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#070b14;color:#e4ecf7;font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+a{color:#5ce1ff}.wrap{max-width:1100px;margin:0 auto;padding:28px 20px 60px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:24px}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:28px 0 10px}
+p{color:#8fa3bf}.muted{color:#6f829e}
+input{width:100%;padding:11px 14px;border:1px solid #24344f;border-radius:10px;background:#0d1526;color:#e4ecf7;font:inherit;outline:none}
+input:focus{border-color:#4da3ff}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;margin-top:16px}
+.card{background:#111a2b;border:1px solid #24344f;border-radius:12px;padding:14px}
+.card h3{margin:0 0 6px;font-size:15px;color:#9bd8ff;word-break:break-all}
+.tag{display:inline-block;padding:1px 7px;border:1px solid #24344f;border-radius:999px;margin:2px 4px 2px 0;font-size:12px;color:#8fa3bf}
+.tag.on{color:#35c46b;border-color:#1f5e3a}.tag.off{color:#6f829e}
+.kv{font-size:12px;color:#8fa3bf;margin-top:8px;word-break:break-word}
+.link{display:inline-block;margin-top:10px;font-size:12px}
+footer{margin-top:40px;color:#6f829e;font-size:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <div><h1>机型兼容表</h1><p>来自 <code>model-registry.php</code> 的只读声明表；实际能力仍以本机探测为准。</p></div>
+  <a href="https://l-mechrevo.cn/">← 返回官网</a>
+</header>
+<input id="q" placeholder="搜索机型、板号、项目码，例如 GM5HG0A / 蛟龙 / CODE01 / 无界">
+<div id="meta" class="muted" style="margin-top:10px"></div>
+<div id="list" class="grid"></div>
+<footer>
+  <p>没有找到你的机型？<a href="https://github.com/LiangyuLu-lly/L-Mechrevo/issues" target="_blank" rel="noopener">到 GitHub 提交机型与功能需求</a>。</p>
+  <p>声明表只说明“读写走哪条通道”，不代表该功能一定可用；部分通道还需要本机 EC/GCU 回读确认。</p>
+</footer>
+</div>
+<script>
+const API = 'https://stats.l-mechrevo.cn/api/model-registry.php';
+const q = document.getElementById('q');
+const list = document.getElementById('list');
+const meta = document.getElementById('meta');
+let models = [];
+
+function matches(m) {
+  const qq = q.value.trim().toLowerCase();
+  if (!qq) return true;
+  const blob = JSON.stringify(m).toLowerCase();
+  return blob.includes(qq);
+}
+function enabledChannels(m) {
+  const ch = m.channels || {};
+  return Object.keys(ch).filter(k => ch[k] !== 'none');
+}
+function disabledChannels(m) {
+  const ch = m.channels || {};
+  return Object.keys(ch).filter(k => ch[k] === 'none');
+}
+function render() {
+  const rows = models.filter(matches);
+  meta.textContent = '共 ' + models.length + ' 条声明，当前显示 ' + rows.length + ' 条';
+  list.innerHTML = '';
+  for (const m of rows) {
+    const card = document.createElement('article');
+    card.className = 'card';
+    const h = document.createElement('h3');
+    h.textContent = m.id || '(未命名)';
+    card.appendChild(h);
+    const match = m.match || {};
+    const bits = [];
+    for (const key of ['boardPrefixes','modelKeywords','platformCodes','biosPrefixes']) {
+      if (Array.isArray(match[key]) && match[key].length) bits.push(key + ': ' + match[key].join(' / '));
+    }
+    const kv = document.createElement('div');
+    kv.className = 'kv';
+    kv.textContent = bits.join(' · ') || '无匹配条件';
+    card.appendChild(kv);
+    const on = enabledChannels(m);
+    const off = disabledChannels(m);
+    const tags = document.createElement('div');
+    tags.style.marginTop = '8px';
+    for (const name of on) {
+      const t = document.createElement('span'); t.className = 'tag on'; t.textContent = name; tags.appendChild(t);
+    }
+    for (const name of off) {
+      const t = document.createElement('span'); t.className = 'tag off'; t.textContent = name + '（明确无）'; tags.appendChild(t);
+    }
+    card.appendChild(tags);
+    list.appendChild(card);
+  }
+}
+fetch(API, {cache: 'no-cache'})
+  .then(r => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
+  .then(d => {
+    const arr = Array.isArray(d.machineManifests) ? d.machineManifests : [];
+    models = arr;
+    render();
+  })
+  .catch(e => {
+    meta.textContent = '读取失败：' + e.message;
+  });
+q.addEventListener('input', render);
+</script>
+</body>
+</html>

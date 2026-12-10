@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+DB=/var/lib/lm/lm.sqlite
+sqlite3 "$DB" "DELETE FROM logs WHERE received_at < datetime('now','-7 days');"
+sqlite3 "$DB" "DELETE FROM heartbeats WHERE received_at < datetime('now','-30 days');"
+sqlite3 "$DB" "DELETE FROM rate_limits WHERE window_start < strftime('%s','now') - 86400;"
+sqlite3 "$DB" "DELETE FROM log_quota WHERE day < date('now','-2 days');"
+SIZE=$(stat -c%s "$DB")
+if [ "$SIZE" -gt 2147483648 ]; then
+  sqlite3 "$DB" "DELETE FROM logs WHERE id IN (SELECT id FROM logs ORDER BY id ASC LIMIT (SELECT COUNT(*)/2 FROM logs));"
+fi
+sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE);"
+echo "$(date -u +%FT%TZ) retention ok size=$(stat -c%s "$DB")"
