@@ -481,6 +481,11 @@ internal static class UpdateChecker
 				return null;
 			}
 		}
+		if (!ReleaseSignatureVerifier.Verify(jObject2, out string signatureReason))
+		{
+			Logger.WriteLine("更新检测：签名校验失败（" + signatureReason + "），拒绝该响应");
+			return null;
+		}
 		return new UpdateInfo(text ?? "", text2, Clean(jObject2.Value<string>("channel")) ?? "", jObject2.Value<bool?>("channel_fallback") == true, updateAvailable, Clean(jObject2.Value<string>("release_date")), Clean(jObject2.Value<string>("notes")), Clean(jObject2.Value<string>("filename")), size, Clean(jObject2.Value<string>("sha256")), text3, Clean(jObject2.Value<string>("download_page")), text);
 	}
 
