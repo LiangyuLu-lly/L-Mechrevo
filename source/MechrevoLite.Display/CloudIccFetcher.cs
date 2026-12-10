@@ -7,11 +7,14 @@ using System.Linq;
 using System.Management;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Net.NetworkInformation;
 using System.Threading;
 using System.Threading.Tasks;
 using MechrevoLite.Helpers;
+using MechrevoLite.Update;
 
 namespace MechrevoLite.Display;
 
@@ -21,6 +24,9 @@ public static class CloudIccFetcher
     private const string AistoneServer = "http://iccprofile.aistoneglobal.com:8001/api/iccprofile/";
     private const string AistoneServerAlt = "http://iccprofile1.aistoneglobal.com:3081/api/iccprofile/";
     private const string UniwillServer = "http://iccprofile.uniwill.com.tw/api/iccprofile/";
+    private const string LmIccSignedUrl = "https://stats.l-mechrevo.cn/api/icc-signed.php";
+    private const int MaxLmEnvelopeBytes = 1024 * 1024;
+    private const long MaxLmIccBytes = 8 * 1024 * 1024;
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
     // 主站给 50 系的序列号包；tw 只覆盖 40 系；3081 两边都做兜底（慢，单次 10 秒上下）。
@@ -64,43 +70,70 @@ public static class CloudIccFetcher
                 || CollectSpoolPanelIccFiles(monitors, macs).Count > 0;
             deadline.CancelAfter(TimeSpan.FromSeconds(hasLocalFallback ? 15 : 90));
             CancellationToken token = deadline.Token;
-            Hit? hit;
-            if (gen50)
+
+            // L-Mechrevo 的签名 ICC 云优先：命中就省掉厂商服务器的慢查询；
+            // 没命中（或 6 秒内没回）再按原有顺序问厂商服务器。
+            Hit? hit = null;
+            using (CancellationTokenSource lmDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                hit = await TryFetchAsync(
-                    BuildSerialCandidates(monitors, biosSerial),
-                    ServersSerialFirst,
-                    token).ConfigureAwait(false);
-                if (hit == null)
+                lmDeadline.CancelAfter(TimeSpan.FromSeconds(6));
+                try
                 {
-                    hit = await TryFetchAsync(
-                        BuildMacCandidates(monitors, macs),
-                        ServersMacFirstGen50,
-                        token).ConfigureAwait(false);
+                    hit = await TryFetchLmAsync(monitors, macs, lmDeadline.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    Logger.WriteError("[icc-cloud] L-Mechrevo ICC 云超时");
+                }
+                catch (Exception ex)
+                {
+                    Logger.WriteError("[icc-cloud] L-Mechrevo ICC 云失败：" + ex.GetType().Name + " " + ex.Message);
                 }
             }
-            else
+
+            if (hit == null)
             {
-                hit = await TryFetchAsync(
-                    BuildMacCandidates(monitors, macs),
-                    ServersMacFirstLegacy,
-                    token).ConfigureAwait(false);
-                if (hit == null)
+                if (gen50)
                 {
                     hit = await TryFetchAsync(
                         BuildSerialCandidates(monitors, biosSerial),
                         ServersSerialFirst,
                         token).ConfigureAwait(false);
+                    if (hit == null)
+                    {
+                        hit = await TryFetchAsync(
+                            BuildMacCandidates(monitors, macs),
+                            ServersMacFirstGen50,
+                            token).ConfigureAwait(false);
+                    }
                 }
-            }
+                else
+                {
+                    hit = await TryFetchAsync(
+                        BuildMacCandidates(monitors, macs),
+                        ServersMacFirstLegacy,
+                        token).ConfigureAwait(false);
+                    if (hit == null)
+                    {
+                        hit = await TryFetchAsync(
+                            BuildSerialCandidates(monitors, biosSerial),
+                            ServersSerialFirst,
+                            token).ConfigureAwait(false);
+                    }
+                }
 
-            // 兜底：<pnp> / <友好名>，三个服务器都试。
-            if (hit == null)
-            {
-                hit = await TryFetchAsync(
-                    BuildFallbackCandidates(monitors),
-                    ServersFallback,
-                    token).ConfigureAwait(false);
+                // 兜底：<pnp> / <友好名>，三个服务器都试。
+                if (hit == null)
+                {
+                    hit = await TryFetchAsync(
+                        BuildFallbackCandidates(monitors),
+                        ServersFallback,
+                        token).ConfigureAwait(false);
+                }
             }
 
             if (hit != null)
@@ -200,6 +233,263 @@ public static class CloudIccFetcher
             }
         }
         return null;
+    }
+
+    /// <summary>L-Mechrevo 签名 ICC 清单：验签后按 PnP/友好名/序列号/MAC 匹配并下载单个 ICC。</summary>
+    private static async Task<Hit?> TryFetchLmAsync(
+        IReadOnlyList<MonitorId> monitors,
+        IReadOnlyList<string> macs,
+        CancellationToken ct)
+    {
+        byte[]? envelope = await TryGetBytesAsync(LmIccSignedUrl, ct).ConfigureAwait(false);
+        if (envelope == null || envelope.Length == 0 || envelope.Length > MaxLmEnvelopeBytes)
+        {
+            return null;
+        }
+        if (!TryReadLmManifest(envelope, out byte[] manifest, out string reason))
+        {
+            Logger.WriteError("[icc-cloud] L-Mechrevo ICC 清单验签失败：" + reason);
+            return null;
+        }
+
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(manifest);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("profiles", out JsonElement profiles)
+                || profiles.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            foreach (JsonElement profile in profiles.EnumerateArray())
+            {
+                if (!LmMatches(profile, monitors, macs))
+                {
+                    continue;
+                }
+                if (!profile.TryGetProperty("download_url", out JsonElement urlElement)
+                    || urlElement.ValueKind != JsonValueKind.String)
+                {
+                    continue;
+                }
+                string url = urlElement.GetString() ?? "";
+                if (!IsAllowedLmIccUrl(url))
+                {
+                    continue;
+                }
+                string sha = profile.TryGetProperty("sha256", out JsonElement shaElement) ? shaElement.GetString() ?? "" : "";
+                long size = profile.TryGetProperty("size", out JsonElement sizeElement) && sizeElement.TryGetInt64(out long parsedSize)
+                    ? parsedSize
+                    : 0;
+                byte[]? data = await TryGetBytesAsync(url, ct).ConfigureAwait(false);
+                if (data == null || data.Length == 0 || data.Length > MaxLmIccBytes)
+                {
+                    continue;
+                }
+                if (size > 0 && data.Length != size)
+                {
+                    Logger.WriteError("[icc-cloud] L-Mechrevo ICC 大小不符：" + data.Length + " != " + size);
+                    continue;
+                }
+                string actual = Convert.ToHexString(SHA256.HashData(data));
+                if (!string.Equals(actual, sha, StringComparison.OrdinalIgnoreCase))
+                {
+                    Logger.WriteError("[icc-cloud] L-Mechrevo ICC SHA-256 不符");
+                    continue;
+                }
+                string fileName = profile.TryGetProperty("filename", out JsonElement fileElement)
+                    ? fileElement.GetString() ?? ""
+                    : "";
+                if (string.IsNullOrWhiteSpace(fileName))
+                {
+                    fileName = Path.GetFileName(new Uri(url).LocalPath);
+                }
+                IReadOnlyList<string> imported = await TryImportAsync(data, fileName, ct).ConfigureAwait(false);
+                if (imported.Count > 0)
+                {
+                    return new Hit(imported, url, data.Length);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            Logger.WriteError("[icc-cloud] L-Mechrevo ICC 清单解析失败：" + ex.GetType().Name + " " + ex.Message);
+        }
+        return null;
+    }
+
+    private static bool TryReadLmManifest(byte[] envelope, out byte[] manifest, out string reason)
+    {
+        manifest = Array.Empty<byte>();
+        reason = "";
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(envelope);
+            JsonElement root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                reason = "envelope root is not an object";
+                return false;
+            }
+            int schema = root.TryGetProperty("schema", out JsonElement schemaElement) && schemaElement.TryGetInt32(out int s) ? s : 0;
+            if (schema != 1)
+            {
+                reason = "unsupported envelope schema " + schema;
+                return false;
+            }
+            string alg = root.TryGetProperty("signature_alg", out JsonElement algElement) ? algElement.GetString() ?? "" : "";
+            if (!string.Equals(alg, "ECDSA-P256-SHA256", StringComparison.Ordinal))
+            {
+                reason = "unsupported signature algorithm";
+                return false;
+            }
+            string manifestB64 = root.TryGetProperty("manifest_b64", out JsonElement manifestElement) ? manifestElement.GetString() ?? "" : "";
+            string signature = root.TryGetProperty("signature", out JsonElement signatureElement) ? signatureElement.GetString() ?? "" : "";
+            string declaredSha = root.TryGetProperty("sha256", out JsonElement shaElement) ? shaElement.GetString() ?? "" : "";
+            if (manifestB64.Length == 0 || signature.Length == 0 || declaredSha.Length != 64)
+            {
+                reason = "missing envelope fields";
+                return false;
+            }
+            manifest = Convert.FromBase64String(manifestB64);
+            string actualSha = Convert.ToHexString(SHA256.HashData(manifest));
+            if (!string.Equals(actualSha, declaredSha, StringComparison.OrdinalIgnoreCase))
+            {
+                reason = "manifest sha256 mismatch";
+                return false;
+            }
+            return ReleaseSignatureVerifier.VerifyBytes(manifest, signature, out reason);
+        }
+        catch (Exception ex)
+        {
+            reason = ex.Message;
+            return false;
+        }
+    }
+
+    private static bool LmMatches(JsonElement profile, IReadOnlyList<MonitorId> monitors, IReadOnlyList<string> macs)
+    {
+        if (!profile.TryGetProperty("auto_match", out JsonElement auto) || auto.ValueKind != JsonValueKind.True)
+        {
+            return false;
+        }
+        List<string> pnp = ReadStringArray(profile, "pnp");
+        List<string> friendly = ReadStringArray(profile, "friendly");
+        List<string> serial = ReadStringArray(profile, "serial");
+        List<string> macPatterns = ReadStringArray(profile, "mac");
+
+        foreach (MonitorId monitor in monitors)
+        {
+            if (MatchAny(pnp, monitor.Pnp, contains: false, mac: false)
+                || MatchAny(friendly, monitor.Friendly, contains: true, mac: false)
+                || MatchAny(serial, monitor.Serial, contains: false, mac: false))
+            {
+                return true;
+            }
+        }
+        foreach (string mac in macs)
+        {
+            if (MatchAny(macPatterns, mac, contains: false, mac: true))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<string> ReadStringArray(JsonElement profile, string name)
+    {
+        List<string> result = new();
+        if (profile.TryGetProperty(name, out JsonElement element) && element.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in element.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    string? value = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        result.Add(value.Trim());
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static bool MatchAny(IReadOnlyList<string> patterns, string value, bool contains, bool mac)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+        string candidate = mac ? NormalizeMac(value) : value.Trim();
+        foreach (string pattern in patterns)
+        {
+            string expected = mac ? NormalizeMac(pattern) : pattern.Trim();
+            if (expected.Length == 0)
+            {
+                continue;
+            }
+            if (contains
+                ? candidate.Contains(expected, StringComparison.OrdinalIgnoreCase)
+                : candidate.StartsWith(expected, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static string NormalizeMac(string value)
+    {
+        return value.Replace(":", "").Replace("-", "").Replace(".", "").Trim();
+    }
+
+    private static bool IsAllowedLmIccUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri) || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+        return string.Equals(uri.Host, "stats.l-mechrevo.cn", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(uri.Host, "l-mechrevo.cn", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>测试入口：只走 L-Mechrevo 签名 ICC 云，不自动应用；用于验证匹配/验签/下载/落地。</summary>
+    internal static async Task<Result> FetchLmOnlyForTestAsync(
+        string pnp,
+        string friendly,
+        string serial,
+        string[] macs,
+        CancellationToken ct = default)
+    {
+        List<MonitorId> monitors = new() { new MonitorId(pnp, friendly, serial) };
+        using CancellationTokenSource deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(10));
+        Hit? hit;
+        try
+        {
+            hit = await TryFetchLmAsync(monitors, macs, deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new Result(false, null, "L-Mechrevo ICC 云失败：" + ex.GetType().Name, null, false);
+        }
+        if (hit == null)
+        {
+            return new Result(false, null, "L-Mechrevo ICC 云：未匹配", null, false);
+        }
+        string primary = hit.FileNames.FirstOrDefault(IccHelper.IsDefaultIccName)
+            ?? hit.FileNames.FirstOrDefault()
+            ?? "";
+        return new Result(true, primary, "L-Mechrevo ICC 云：" + hit.Url, hit.FileNames, false);
     }
 
     /// <summary>网络请求：直连失败（多为系统域名解析不到）时改用备用 DNS 解析出地址，再带 Host 头重试一次。</summary>

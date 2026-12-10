@@ -172,6 +172,12 @@ function lm_schema(PDO $pdo): void
         'note TEXT, filename TEXT, size INTEGER, sha256 TEXT, ip_hash TEXT, status TEXT DEFAULT "new")'
     );
     $pdo->exec('CREATE INDEX IF NOT EXISTS idx_diag_time ON diagnostics(received_at)');
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS icc_profiles (' .
+        'id TEXT PRIMARY KEY, sha256 TEXT NOT NULL, filename TEXT, name TEXT, pnp TEXT, friendly TEXT, serial TEXT, mac TEXT, ' .
+        'auto_match INTEGER DEFAULT 0, size INTEGER, created_at TEXT NOT NULL, status TEXT DEFAULT "approved")'
+    );
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_icc_sha ON icc_profiles(sha256)');
     $pdo->exec('CREATE TABLE IF NOT EXISTS rate_limits (key TEXT PRIMARY KEY, window_start INTEGER, count INTEGER)');
 }
 

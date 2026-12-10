@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ICC 校色库 · L-Mechrevo</title>
+<style>
+body{margin:0;background:#070b14;color:#e4ecf7;font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:1000px;margin:0 auto;padding:30px 20px 60px}
+h1{font-size:24px;margin:0 0 6px}p{color:#8fa3bf}a{color:#5ce1ff}
+input{width:100%;padding:10px 12px;border:1px solid #24344f;border-radius:10px;background:#0d1526;color:#e4ecf7;font:inherit;margin-top:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px;margin-top:16px}
+.card{background:#111a2b;border:1px solid #24344f;border-radius:12px;padding:14px}
+.card h3{margin:0 0 6px;font-size:15px;color:#9bd8ff}
+.kv{font-size:12px;color:#8fa3bf;margin-top:6px;word-break:break-word}
+.tag{display:inline-block;padding:1px 7px;border:1px solid #24344f;border-radius:999px;font-size:11px;margin-right:4px}
+.tag.auto{color:#35c46b;border-color:#1f5e3a}.tag.manual{color:#ffb547;border-color:#5e4a1f}
+.btn{display:inline-block;margin-top:10px;padding:7px 12px;border:1px solid #24344f;border-radius:8px;text-decoration:none}
+.muted{color:#6f829e}
+</style>
+</head>
+<body><div class="wrap">
+<h1>ICC 校色库</h1>
+<p>按面板 PnP / 友好名 / 序列号 / MAC 匹配的 ICC 文件。客户端只自动使用经过签名清单、且标记为自动匹配的条目；手动下载的文件可在设置中导入。</p>
+<input id="q" placeholder="搜索机型、面板 PnP、文件名，例如 BOE0CBE / 耀世 / sRGB">
+<p class="muted" id="meta" style="margin-top:10px"></p>
+<div id="list" class="grid"></div>
+<p><a href="https://l-mechrevo.cn/">← 返回官网</a> · <a href="https://l-mechrevo.cn/privacy/">隐私说明</a></p>
+</div>
+<script>
+const API='https://stats.l-mechrevo.cn/api/icc-manifest.php';
+const q=document.getElementById('q'),list=document.getElementById('list'),meta=document.getElementById('meta');
+let profiles=[];
+function render(){
+  const k=q.value.trim().toLowerCase();
+  const rows=profiles.filter(p=>!k||JSON.stringify(p).toLowerCase().includes(k));
+  meta.textContent='共 '+profiles.length+' 个 ICC，当前显示 '+rows.length+' 个';
+  list.innerHTML='';
+  for(const p of rows){
+    const c=document.createElement('article');c.className='card';
+    const h=document.createElement('h3');h.textContent=p.name||p.filename;c.appendChild(h);
+    const t=document.createElement('div');
+    const auto=document.createElement('span');auto.className='tag '+(p.auto_match?'auto':'manual');auto.textContent=p.auto_match?'自动匹配':'手动下载';t.appendChild(auto);
+    const sha=document.createElement('span');sha.className='tag';sha.textContent=(p.sha256||'').slice(0,12);t.appendChild(sha);c.appendChild(t);
+    const kv=document.createElement('div');kv.className='kv';
+    kv.textContent='Pnp: '+(p.pnp||[]).join(', ')+' · 友好名: '+(p.friendly||[]).join(', ')+' · 序列号: '+(p.serial||[]).join(', ')+' · MAC: '+(p.mac||[]).join(', ');
+    c.appendChild(kv);
+    const sz=document.createElement('div');sz.className='kv';sz.textContent=(p.size||0)+' B · '+p.filename;c.appendChild(sz);
+    const a=document.createElement('a');a.className='btn';a.href=p.download_url;a.textContent='下载 ICC';c.appendChild(a);
+    list.appendChild(c);
+  }
+}
+fetch(API,{cache:'no-cache'}).then(r=>r.ok?r.json():Promise.reject(Error('HTTP '+r.status))).then(d=>{profiles=Array.isArray(d.profiles)?d.profiles:[];render();}).catch(e=>{meta.textContent='读取失败：'+e.message;});
+q.addEventListener('input',render);
+</script></body></html>

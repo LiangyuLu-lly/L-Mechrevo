@@ -59,3 +59,19 @@ Upload `model-registry-signed.json` to
 `/api/model-registry-signed.php`, verifies the ECDSA signature and SHA-256, and
 only then writes `%APPDATA%\MechrevoLite\model-registry.signed.json`. A bad cache
 is rejected and the embedded registry is used.
+
+## ICC manifest
+
+Admin uploads ICC files at `/admin/icc.php`; this writes the raw manifest served
+by `/api/icc-manifest.php`. Sign that exact manifest with the offline key:
+
+```powershell
+python tools\release\sign-icc-manifest.py `
+  --manifest-url https://stats.l-mechrevo.cn/api/icc-manifest.php `
+  --out server\api\data\icc-signed.json
+```
+
+Upload `icc-signed.json` to `/var/www/usage/api/data/icc-signed.json`. The client
+verifies the envelope, matches only `auto_match` profiles by panel PnP /
+friendly name / serial / MAC, downloads the ICC, checks its SHA-256/size, and
+imports it. The public list is `https://l-mechrevo.cn/icc/`.

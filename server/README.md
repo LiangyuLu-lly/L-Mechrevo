@@ -24,6 +24,9 @@ This directory is the public, reproducible server code for `l-mechrevo.cn` and
 | `/api/diagnostic.php` | POST | Diagnostic zip upload (max 50 MB) |
 | `/api/model-registry.php` | GET | Raw model/channel declaration table |
 | `/api/model-registry-signed.php` | GET | Signed registry envelope (client cache) |
+| `/api/icc-manifest.php` | GET | Raw ICC profile manifest |
+| `/api/icc-signed.php` | GET | Signed ICC manifest envelope (client) |
+| `/api/icc.php?download=<sha>` | GET | ICC profile download |
 | `/download/<file>` | GET | Setup downloads, Range supported |
 | `/source/<file>` | GET | Release source archive and signing public key |
 | `/compat/` | GET | Human-readable model compatibility table |
@@ -111,3 +114,9 @@ Add cron entries:
   `/api/model-registry-signed.php`; the embedded registry remains the fallback.
   The client refreshes in the background and uses the new table on the next
   startup. `/compat/` continues to read the raw endpoint.
+- `CloudIccFetcher` keeps the vendor servers first, then queries the signed
+  `/api/icc-signed.php` manifest with an 8-second budget, then falls back to
+  local ICC files. Only `auto_match` profiles matching the local panel PnP /
+  friendly name / serial / MAC are downloaded; the public `/icc/` page lists
+  manual profiles too. Admin upload is at `/admin/icc.php`; after upload run
+  `tools/release/sign-icc-manifest.py` and upload `icc-signed.json`.
